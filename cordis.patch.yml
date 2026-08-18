@@ -1,9 +1,15 @@
-# MemoryCluster bundle 出厂配置层
-# 说明：DSH 按「空根 → bundle 层 → profile patch → home patch → --patch」叠加。
-# 本文件是 bundle 层的最小骨架，正式实现时按 DSH 铁律补充：
-#   1. 服务行必须放进带 isolate realm 的 group（防跨预设撞名）
-#   2. 状态必须按 Session/Agent 键存储（standing mount 下多会话共享一份实例）
+# MemoryCluster bundle 出厂配置层。
+# DSH 按「空根 → bundle 层 → profile patch → home patch → --patch」叠加；
+# 本文件是 bundle 层的最小骨架行，用户可在自己的 cordis.patch.yml 中按 id 覆盖。
+#
+# 说明：host 级插件行直接注册即可（与 dsh-base 各 bundle 行的做法一致）。
+# 若将来把本插件引入 agent preset 组合，需按 DSH 铁律改为：
+#   name: cordis:group + group: true + isolate: { memoryCluster: true }
+# 并在其 config 中嵌套本行，避免服务泄漏进 root realm 跨预设撞名。
 
-- id: memory-cluster
-  name: dsh-memory-cluster
-  config: {}
+- insert:
+    - id: memory-cluster
+      name: dsh-memory-cluster
+      config:
+        memoryVaultPath: ''
+        recallLimit: 8
