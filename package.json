@@ -31,6 +31,10 @@
     "obsidian"
   ],
   "license": "AGPL-3.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LargeDumpling/MemoryCluster.git"
+  },
   "scripts": {
     "build": "tsc",
     "prepare": "npm run build",
