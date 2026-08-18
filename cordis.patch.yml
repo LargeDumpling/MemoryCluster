@@ -1,0 +1,9 @@
+# MemoryCluster bundle 出厂配置层
+# 说明：DSH 按「空根 → bundle 层 → profile patch → home patch → --patch」叠加。
+# 本文件是 bundle 层的最小骨架，正式实现时按 DSH 铁律补充：
+#   1. 服务行必须放进带 isolate realm 的 group（防跨预设撞名）
+#   2. 状态必须按 Session/Agent 键存储（standing mount 下多会话共享一份实例）
+
+- id: memory-cluster
+  name: dsh-memory-cluster
+  config: {}
