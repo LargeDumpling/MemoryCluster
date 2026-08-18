@@ -28,4 +28,6 @@ cordis.patch.yml    DSH bundle 出厂配置层
 dsh plugin --profile <name> add dsh-memory-cluster
 ```
 
-> 依赖版本（cordis/TypeScript）为占位值，实现阶段以实际安装为准。
+## 协议
+
+**AGPL-3.0**。使用、修改、分发或通过网络提供本项目的任何项目，都必须以 AGPL-3.0 开源其全部相关源码。详见 [LICENSE](LICENSE)。
