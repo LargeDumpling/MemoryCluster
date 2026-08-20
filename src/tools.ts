@@ -2,13 +2,15 @@
  * MemoryCluster 工具：memory_search（检索）与 memory_add（写入候选）。
  *
  * v0.2（G9）：所有候选都参与召回（带【未审阅·N分】标注），排序按 相关性+分数 加权；
- * 分数由 Ysera 守护者按实践结果调整，工作 Agent 无调分入口（不提供 adjust 工具）。
+ * 分数由记忆守护者按实践结果调整，工作 Agent 无调分入口（不提供 adjust 工具）；
+ * memory_guardian：把用户对记忆的反馈/审阅决定转交本会话常驻子代理判读并应用。
  * standing 规定层仅用户可写，memory_add 拒绝 type: standing。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { NOTE_TYPES, SCORE_SOURCES } from './note.js'
 import type { NoteStore } from './store.js'
+import type { YseraAgent } from './ysera-agent.js'
 
 /** 单条记忆注入/展示时的字符预算（MVP 默认）。 */
 export const NOTE_RENDER_BUDGET = 300
@@ -77,7 +79,7 @@ export function renderStandingBlock(
   return lines.join('\n')
 }
 
-export function registerTools(ctx: Context, store: NoteStore, recallLimit: number): void {
+export function registerTools(ctx: Context, store: NoteStore, recallLimit: number, yseraAgent: YseraAgent): void {
   ctx.tools.register(defineTool({
     name: 'memory_search',
     description:
@@ -222,6 +224,30 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
         path: input.path ?? [],
       })
       return { id: note.id, file: note.file, status: note.status, score: note.score, source: note.source }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'memory_guardian',
+    description:
+      '把用户对记忆的反馈或审阅决定转交记忆守护者判读并应用（加减分 / 转 active / 拒绝 / 删除 / 重置）。'
+      + '当用户消息涉及对某条记忆的反馈或审阅决定时调用（如"xx 那条记忆有用/没问题/不对"、"把 mem-xxx 转 active"），'
+      + '参数为用户消息的原始话语（原样转交，勿改写）。返回处理结果，原样转达给用户。',
+    parameters: {
+      message: { type: 'string', required: true, description: '用户的原始话语（原样转交记忆守护者判读）' },
+    },
+    output: {
+      schema: { type: 'string' },
+      render(_args, value: unknown): Array<{ type: 'text'; text: string }> {
+        return [{ type: 'text', text: String(value) }]
+      },
+    },
+    async execute(args, exec) {
+      const { message } = args as { message: string }
+      if (!exec.agent) return '无法确定当前会话，转交失败。'
+      const report = await yseraAgent.judge(exec.agent, message)
+      if (report === null) return '记忆守护者未发现需要处理的操作。'
+      return report
     },
   }))
 }

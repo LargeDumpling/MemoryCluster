@@ -29,9 +29,9 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   const store = new NoteStore(merged.memoryVaultPath)
   const yseraAgent = new YseraAgent(ctx, store, merged)
   void yseraAgent.init()
-  registerTools(ctx, store, merged.recallLimit)
+  registerTools(ctx, store, merged.recallLimit, yseraAgent)
   registerCommands(ctx, store, merged)
-  registerRecall(ctx, store, merged, yseraAgent)
+  registerRecall(ctx, store, merged)
   ctx.logger.info(
     store.configured
       ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`
@@ -42,6 +42,5 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
 export { Config }
 export { NoteStore }
 export { YseraAgent }
-export { looksLikeFeedback } from './ysera-agent.js'
 export { parseJudgeJson, applyOperation, type OperationKind } from './ysera.js'
 export type { MemoryNote } from './note.js'

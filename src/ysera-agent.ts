@@ -3,20 +3,22 @@
  *
  * 架构：每个使用记忆的会话懒创建一个**可延续子代理**（continuable subagent，
  * provider=`fork`），其上下文在会话内持久复用（persona + 历史 → 前缀缓存命中）。
- * - 预筛命中（消息疑似记忆反馈/审阅决定）→ followup 给本会话的 Ysera（异步、不阻塞）；
- * - Ysera 后台判读（LLM 理解整句话，识别"引用示例 vs 真实反馈"），只输出 JSON 操作清单；
- * - 插件监听子代理 turn 结束 → 读其会话最后一条消息 → 解析 JSON → 确定性应用（ysera.ts）
- *   → 报告暂存，下轮 pre-step 注入；
+ *
+ * 调用方式：不再用脚本预筛自动触发——**由工作 Agent 判断**何时转交
+ * （它每轮本就要思考），通过 memory_guardian 工具调用本模块的 judge()：
+ * - 工具收到用户原话 → followup 给本会话 Ysera（同步等待判读完成）；
+ * - Ysera 后台判读（LLM 理解整句话），只输出 JSON 操作清单；
+ * - 插件监听子代理 turn 结束 → 收集结果 → 确定性应用（ysera.ts）→ 返回报告；
  * - 子代理**只判读**：persona 限定仅输出 JSON，toolFilter 清空工具（无任何工具可调用）。
  *
- * 容错：全程 fail-open（任何异常只记日志）；同会话同一时刻最多 1 个判读在飞；
+ * 容错：全程 fail-open（任何异常只记日志并返回 null）；同会话同一时刻最多 1 个判读在飞；
  * 子代理 id 持久化于 `<vault>/AgentMemories/_system/ysera-sessions.json`（进程重启冷恢复）。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 // 副作用类型导入：加载 dsh-subagent 的 Context 增强（ctx.subagents）
 import type {} from '@deepseek-ai/dsh-subagent'
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { extractSessionEventText } from '@deepseek-ai/dsh-session-query'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -30,9 +32,8 @@ import { applyOperation, parseJudgeJson, type OperationKind } from './ysera.js'
 const YSERA_PROVIDER = 'fork'
 /** 会话→子代理 id 映射的持久化文件（记忆库 _system/ 下，机器区）。 */
 const SESSION_MAP_FILE = '_system/ysera-sessions.json'
-
-/** 我们自己的注入块标记：不把自己注入的内容当作反馈处理。 */
-const PLUGIN_MARKERS = ['<memory-context>', '<standing-instructions>', '<guardian-report>']
+/** 单次判读的最长等待时间（超时 fail-open）。 */
+const JUDGE_TIMEOUT_MS = 90_000
 
 /** Ysera 子代理的 persona：只判读、只输出 JSON、不调用工具、不需要深度思考。 */
 const YSERA_PERSONA = `你是 Ysera，本会话的记忆守护者子代理。你的唯一职责：解读用户消息中对记忆的反馈或审阅决定。
@@ -46,19 +47,6 @@ const YSERA_PERSONA = `你是 Ysera，本会话的记忆守护者子代理。你
 - action 含义：boost=反馈肯定(+1)；penalty=反馈否定(-1)；promote=冻结候选转 active；reject=冻结候选拒绝；delete=locked 记忆删除；reset=locked 记忆重置。
 - 必须原样回显 request_id。`
 
-/** 预筛：消息是否"可能涉及记忆反馈/审阅"（宽信号，最终判定交给 Ysera 的 is_feedback）。 */
-export function looksLikeFeedback(text: string): boolean {
-  if (!text || PLUGIN_MARKERS.some((m) => text.includes(m))) return false
-  if (/\bmem-\d{8}-[0-9a-f]{8}\b/i.test(text)) return true
-  // 反馈/审阅表达（含口语变体：没啥问题/没什么问题/没错…；"不错/挺好"等由名词触发词兜底）
-  if (/(?:有用|没用|没啥问题|没什么问题|没问题|没毛病|没错|是对的|正确|有效|无效|失败|帮了忙|有问题|别这样|纠正|不是这样|不太对|实践成功|验证成功)/.test(text)) return true
-  // 审阅决定词
-  if (/(?:转\s*active|转正|采纳|同意加入|拒绝|不采纳|否决|不要了|删除|删掉|删了|移除|重置|恢复)/.test(text)) return true
-  // 提及记忆类名词（"X 那条记忆…"；命中后由 Ysera 判定是否真是反馈）
-  if (/(?:记忆|规则|偏好|规定)/.test(text)) return true
-  return false
-}
-
 interface SessionRecord {
   childId: string
   createdAt: string
@@ -70,6 +58,8 @@ interface PendingRequest {
   requestId: string
   sessionId: string
   childId: string
+  resolve: (report: string | null) => void
+  timer: NodeJS.Timeout
 }
 
 export class YseraAgent {
@@ -77,10 +67,8 @@ export class YseraAgent {
   private sessions = new Map<string, string>()
   /** 会话内判读去重：同一会话同一时刻最多 1 个在飞。 */
   private inFlight = new Set<string>()
-  /** childId -> 在飞请求（结果回传时按 request_id 校验）。 */
+  /** childId -> 在飞请求（结果回传时按 request_id 校验并 resolve）。 */
   private pendingRequests = new Map<string, PendingRequest>()
-  /** sessionId -> 待注入报告行。 */
-  private pendingReports = new Map<string, string[]>()
   /** 长生命周期取消信号（不主动中止，仅满足 API 签名）。 */
   private signal = new AbortController().signal
   private initialized = false
@@ -111,38 +99,47 @@ export class YseraAgent {
   }
 
   /**
-   * 供 pre-step 钩子调用：预筛命中时异步委托本会话的 Ysera 判读（不阻塞当前 turn）。
-   * 返回后立即放行；结果经 turn 结束监听回传并暂存报告。
+   * 转交判读（供 memory_guardian 工具调用）：同步等待本会话 Ysera 判读完成。
+   * @returns 处理报告（null = 无操作/失败）。
    */
-  async handleUserMessage(parent: Agent, text: string): Promise<void> {
-    if (!this.config.guardianEnabled || !this.store.configured) return
-    if (this.inFlight.has(parent.id)) return
-    if (!looksLikeFeedback(text)) return
+  async judge(parent: Agent, userText: string): Promise<string | null> {
+    if (!this.config.guardianEnabled || !this.store.configured) return null
+    if (!userText?.trim()) return null
+    if (this.inFlight.has(parent.id)) {
+      return '上一条记忆判读仍在进行中，请稍后再试。'
+    }
 
     this.inFlight.add(parent.id)
-    try {
-      const childId = await this.ensureChild(parent)
-      const requestId = randomUUID().slice(0, 8)
-      const catalog = await this.buildCatalog()
-      const prompt: ContentBlock[] = [{ type: 'text', text: this.buildJudgePrompt(requestId, text, catalog) }]
-      this.pendingRequests.set(childId, { requestId, sessionId: parent.id, childId })
-      await this.ctx.subagents.followup(parent, childId as SessionId, prompt, {
-        source: { kind: 'plugin', plugin: 'memory-cluster' },
-        signal: this.signal,
-      })
-      this.ctx.logger.info('memory-cluster: 已委托 Ysera 判读 session=%s request=%s', parent.id, requestId)
-    } catch (error) {
+    const childId = await this.ensureChild(parent).catch((error: unknown) => {
+      this.ctx.logger.warn('memory-cluster: 创建/获取 Ysera 子代理失败: %o', error)
       this.inFlight.delete(parent.id)
-      this.ctx.logger.warn('memory-cluster: 委托 Ysera 失败，跳过: %o', error)
-    }
-  }
+      return null
+    })
+    if (!childId) return null
 
-  /** 供 pre-step 钩子取走本会话待注入的报告（取走后清空）。 */
-  takePendingReports(sessionId: string): string[] | null {
-    const reports = this.pendingReports.get(sessionId)
-    if (!reports || reports.length === 0) return null
-    this.pendingReports.delete(sessionId)
-    return reports
+    return await new Promise<string | null>((resolve) => {
+      const requestId = randomUUID().slice(0, 8)
+      const timer = setTimeout(() => {
+        this.pendingRequests.delete(childId)
+        this.inFlight.delete(parent.id)
+        this.ctx.logger.warn('memory-cluster: Ysera 判读超时 request=%s', requestId)
+        resolve(null)
+      }, JUDGE_TIMEOUT_MS)
+      this.pendingRequests.set(childId, { requestId, sessionId: parent.id, childId, resolve, timer })
+      void this.buildCatalog().then((catalog) => {
+        const prompt: ContentBlock[] = [{ type: 'text', text: this.buildJudgePrompt(requestId, userText, catalog) }]
+        return this.ctx.subagents.followup(parent, childId as SessionId, prompt, {
+          source: { kind: 'plugin', plugin: 'memory-cluster' },
+          signal: this.signal,
+        })
+      }).catch((error: unknown) => {
+        clearTimeout(timer)
+        this.pendingRequests.delete(childId)
+        this.inFlight.delete(parent.id)
+        this.ctx.logger.warn('memory-cluster: 委托 Ysera 失败: %o', error)
+        resolve(null)
+      })
+    })
   }
 
   /** 获取或创建本会话的常驻 Ysera 子代理（创建后持久化映射 + 挂结果监听）。 */
@@ -172,24 +169,28 @@ export class YseraAgent {
     return childId
   }
 
-  /** 为子代理挂 turn 结束监听：收集判读结果并应用。 */
+  /** 为子代理挂 turn 结束监听：收集判读结果并 resolve 等待中的工具调用。 */
   private setupChildListener(childId: string): void {
     this.ctx.on('agent/turn-stopping', async (payload: { agent: { id: string } }) => {
       if (payload.agent?.id !== childId) return
       const req = this.pendingRequests.get(childId)
       if (!req) return
       this.pendingRequests.delete(childId)
-      this.inFlight.delete(req.sessionId)
+      clearTimeout(req.timer)
       try {
-        await this.collectResult(req)
+        const report = await this.collectResult(req)
+        req.resolve(report)
       } catch (error) {
         this.ctx.logger.warn('memory-cluster: Ysera 结果收集/应用失败: %o', error)
+        req.resolve(null)
+      } finally {
+        this.inFlight.delete(req.sessionId)
       }
     })
   }
 
-  /** 读子代理会话最后一条 assistant 消息 → 解析判读 → 确定性应用 → 暂存报告。 */
-  private async collectResult(req: PendingRequest): Promise<void> {
+  /** 读子代理会话最后一条 assistant 消息 → 解析判读 → 确定性应用 → 生成报告。 */
+  private async collectResult(req: PendingRequest): Promise<string | null> {
     const snapshot = await this.ctx.sessionQuery.readSession(req.childId as never)
     const events = snapshot.events as Array<{ type: string; data?: unknown }>
     let text = ''
@@ -202,13 +203,13 @@ export class YseraAgent {
     const judgment = parseJudgeJson(text)
     if (!judgment) {
       this.ctx.logger.warn('memory-cluster: Ysera 判读响应无法解析 request=%s', req.requestId)
-      return
+      return null
     }
     if (judgment.requestId !== req.requestId) {
       this.ctx.logger.warn('memory-cluster: Ysera 判读 request_id 不匹配（期望 %s 实际 %s）', req.requestId, judgment.requestId)
-      return
+      return null
     }
-    if (!judgment.isFeedback || judgment.operations.length === 0) return
+    if (!judgment.isFeedback || judgment.operations.length === 0) return null
 
     const reports: string[] = []
     for (const op of judgment.operations) {
@@ -224,10 +225,8 @@ export class YseraAgent {
         this.ctx.logger.warn('memory-cluster: 应用操作失败 %s: %o', op.id, error)
       }
     }
-    if (reports.length > 0) {
-      const existing = this.pendingReports.get(req.sessionId) ?? []
-      this.pendingReports.set(req.sessionId, [...existing, ...reports])
-    }
+    if (reports.length === 0) return null
+    return `已更新记忆库：\n${reports.map((r) => `- ${r}`).join('\n')}`
   }
 
   /** 构建记忆目录文本（candidate/active 规律记忆；standing 不进目录）。 */
