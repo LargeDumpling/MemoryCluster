@@ -1,11 +1,14 @@
 /**
  * MemoryCluster — DeepSeek Harness (DSH) 长期记忆插件。
  *
- * MVP v0.1：
- * - 记忆载体：用户 Obsidian Vault 的 `AgentMemories/` 目录（WebDAV 多端同步）；
- * - 工具：memory_search（检索）、memory_add（写入候选，经用户审阅后激活）；
- * - 命令：/memory-recall（任务前预检索并注入 <memory-context>）；
- * - 无 SQLite/向量层：几百条 Note 直接文件扫描即可（见设计文档 G7）。
+ * v0.2（G9）：
+ * - 载体：用户 Obsidian Vault 的 `AgentMemories/` 目录（WebDAV 多端同步）；
+ * - 记忆分两类：规定（standing，`_standing/`，仅用户写，无条件注入）与规律（动态分数池）；
+ * - 规律记忆动态分数（user 源 5 / agent 源 3，实践 ±1，10 固化待审、0 删除、active 20 分、
+ *   归零锁定待复核），加减分与审阅决定统一由记忆守护者 Ysera 执行；
+ * - 工具：memory_search（检索）、memory_add（写入候选）；命令：/memory-recall、
+ *   /memory-standing、/memory-review（召唤 Ysera）；
+ * - 事件日志：_system/events.jsonl（append-only 审计，P4 事件日志种子）。
  *
  * 使用：bundle 行 config 中设置 memoryVaultPath 后即可用。
  */
@@ -27,11 +30,12 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   registerRecall(ctx, store, merged)
   ctx.logger.info(
     store.configured
-      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall}）`
+      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} ysera=${merged.yseraEnabled}）`
       : 'MemoryCluster 已加载，但未配置 memoryVaultPath（记忆功能暂时不可用）',
   )
 }
 
 export { Config }
 export { NoteStore }
+export { parseYseraSignals, runYsera } from './ysera.js'
 export type { MemoryNote } from './note.js'

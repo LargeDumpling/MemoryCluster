@@ -18,6 +18,16 @@ export interface Config {
    * `<vault>/AgentMemories/_system/recall-trace.jsonl`（append-only，事件日志雏形）。
    */
   recallTrace: boolean
+  /** standing 规定层开关：无条件注入 `_standing/` 中的禁令。 */
+  standingEnabled: boolean
+  /** standing 注入条数硬上限（超出部分截断并在注入块中明示）。 */
+  standingMaxNotes: number
+  /** standing 注入总字符预算（超出截断并明示）。 */
+  standingCharBudget: number
+  /** standing 兜底重注入轮数：距上次注入超过该值则强制重注入。 */
+  standingReinjectEvery: number
+  /** Ysera 守护者（L1）开关：识别显式反馈并自动加减分/处理审阅决定。 */
+  yseraEnabled: boolean
 }
 
 export const Config = z.object({
@@ -26,6 +36,11 @@ export const Config = z.object({
   autoRecall: z.boolean().default(false).description('任务前自动预检索（agent/pre-step 钩子，默认关闭=仅观察记录）'),
   autoRecallCooldownTurns: z.number().default(3).description('同一查询的最小冷却轮数，避免每轮重复注入'),
   recallTrace: z.boolean().default(false).description('调试：把每次 pre-step 记录追加到 _system/recall-trace.jsonl'),
+  standingEnabled: z.boolean().default(true).description('standing 规定层：无条件注入 _standing/ 中的禁令（默认开启）'),
+  standingMaxNotes: z.number().default(20).description('standing 注入条数硬上限'),
+  standingCharBudget: z.number().default(2000).description('standing 注入总字符预算'),
+  standingReinjectEvery: z.number().default(10).description('standing 兜底重注入间隔（轮数）'),
+  yseraEnabled: z.boolean().default(true).description('Ysera 记忆守护者（L1）：显式反馈自动加减分与审阅决定处理'),
 })
 
 export const DEFAULT_CONFIG: Config = {
@@ -34,4 +49,9 @@ export const DEFAULT_CONFIG: Config = {
   autoRecall: false,
   autoRecallCooldownTurns: 3,
   recallTrace: false,
+  standingEnabled: true,
+  standingMaxNotes: 20,
+  standingCharBudget: 2000,
+  standingReinjectEvery: 10,
+  yseraEnabled: true,
 }

@@ -1,14 +1,15 @@
 /**
- * P1 自动预检索（recall）：挂载 agent/pre-step 钩子，每轮任务开始前自动检索记忆并注入。
+ * P1 自动预检索（recall）+ P2 standing 规定层 + Ysera 守护者集成。
  *
- * 安全设计（写法对齐 DSH 官方 dsh-plan-mode 的 pre-step 监听器）：
+ * 全部挂在 agent/pre-step waterfall 钩子上，执行顺序（同一 try/catch fail-open 内）：
+ *   1. Ysera：处理用户消息中的显式记忆信号（加减分/审阅决定），先于检索执行，
+ *      使分数更新立即影响本轮检索；
+ *   2. standing：无条件注入 _standing/ 规定（首轮 + 内容签名变化 + 每 N 轮兜底）；
+ *   3. autoRecall：按查询检索规律记忆并注入（沿用 P1 的冷却机制）。
+ *
+ * 安全设计（对齐 DSH 官方 dsh-plan-mode 的 pre-step 监听器）：
  * - fail-open：任何异常只记日志并原样返回 decision，绝不抛错拖垮 agent 循环；
- * - autoRecall=false（默认）时只记录观察日志（spike 模式），不注入任何内容；
- * - 冷却：同一查询（按 agent + 查询哈希）在 autoRecallCooldownTurns 轮内不重复注入。
- *
- * 注入机制：waterfall 先跑默认链拿到 decision（kind=enter），再把记忆块
- * 作为 user-role 消息追加进 decision.messages —— 模型在同一步即可看到
- * <memory-context> 块（与 /memory-recall 相同的渲染与注入格式）。
+ * - autoRecall=false（默认）时跳过规律注入；standing/ysera 只读或受配置开关控制。
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -16,7 +17,9 @@ import { appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
-import { renderMemoryContext } from './tools.js'
+import type { MemoryNote } from './note.js'
+import { renderMemoryContext, renderStandingBlock } from './tools.js'
+import { runYsera } from './ysera.js'
 
 /** agent/pre-step 载荷的宽松结构（避免依赖未发布的精确类型）。 */
 export interface PreStepPayload {
@@ -33,6 +36,12 @@ export type PreStepDecision = { kind: 'reject' } | { kind: 'enter'; messages: Us
 /** 冷却记录：同一 agent 最近一次注入的查询与轮次。 */
 export interface CooldownEntry {
   hash: string
+  turn: number
+}
+
+/** standing 注入状态：内容签名与最近注入轮次。 */
+export interface StandingState {
+  signature: string
   turn: number
 }
 
@@ -67,10 +76,32 @@ export function withinCooldown(last: CooldownEntry | undefined, turn: number, ha
   return last.hash === hash && turn - last.turn < cooldownTurns
 }
 
+/** standing 内容签名：id + updated + 正文长度（变化即重注入）。 */
+export function standingSignature(notes: MemoryNote[]): string {
+  return notes.map((n) => `${n.id}:${n.updated}:${n.body.length}`).join('|')
+}
+
+/** 是否需要注入 standing：首轮 / 签名变化 / 距上次超过兜底轮数。 */
+export function shouldInjectStanding(state: StandingState | undefined, turn: number, signature: string, reinjectEvery: number): boolean {
+  if (signature === '') return false // 无规定不注入
+  if (!state) return true // 首轮
+  if (state.signature !== signature) return true // 内容变化
+  if (reinjectEvery > 0 && turn - state.turn >= reinjectEvery) return true // 兜底
+  return false
+}
+
 /** 渲染记忆列表为注入用的 user 消息（与 /memory-recall 同格式）。 */
-export function renderMemoryMessage(notes: Array<{ id: string; title: string; type: string; status: string; confidence: string; path: string[]; body: string }>): ReturnType<typeof createUserMessage> {
+export function renderMemoryMessage(notes: Array<{ id: string; title: string; type: string; status: string; score: number; path: string[]; body: string }>): ReturnType<typeof createUserMessage> {
   return createUserMessage({
     content: [{ type: 'text', text: renderMemoryContext(notes) }],
+    source: { kind: 'plugin', plugin: 'memory-cluster' },
+  })
+}
+
+/** 渲染 standing 块为注入用的 user 消息。 */
+export function renderStandingMessage(block: string): ReturnType<typeof createUserMessage> {
+  return createUserMessage({
+    content: [{ type: 'text', text: block }],
     source: { kind: 'plugin', plugin: 'memory-cluster' },
   })
 }
@@ -90,6 +121,8 @@ export async function writeTrace(store: NoteStore, entry: Record<string, unknown
 export function registerRecall(ctx: Context, store: NoteStore, config: Config): void {
   /** 冷却表：agentId -> 最近注入记录。 */
   const cooldown = new Map<string, CooldownEntry>()
+  /** standing 注入状态表：agentId -> { signature, turn }。 */
+  const standingState = new Map<string, StandingState>()
 
   ctx.on('agent/pre-step', async (payload: PreStepPayload, next: () => Promise<PreStepDecision>) => {
     // 先跑默认链。next() 本身失败时按 reject 处理，不让本插件影响链的语义。
@@ -105,54 +138,79 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
     // 绝不让记忆插件的观察/注入行为影响 agent 循环。
     try {
       const query = extractLatestUserText(payload.messages).trim()
+      const agentId = payload.agent.id
       const traceBase = {
         turn: payload.turn,
         step: payload.step,
-        agent: payload.agent.id,
+        agent: agentId,
         messages: payload.messages.length,
         query: query.slice(0, 80),
       }
       if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: false })
 
-      // spike 模式（autoRecall=false）：只观察载荷，不注入
-      if (!config.autoRecall) {
+      // spike 模式：全部关闭时只观察载荷，不注入
+      if (!config.autoRecall && !config.standingEnabled && !config.yseraEnabled) {
         ctx.logger.info(
           'memory-cluster: pre-step 观察 turn=%d step=%d agent=%s messages=%d 用户文本=%s',
           payload.turn,
           payload.step,
-          payload.agent.id,
+          agentId,
           payload.messages.length,
           query.slice(0, 40) || '(空)',
         )
         return decision
       }
 
-      // 只在每轮第一 step 注入（后续 step 是工具结果循环，extractLatestUserText 也会返回空）
+      // 只在每轮第一 step 处理（后续 step 是工具结果循环，extractLatestUserText 也会返回空）
       if (payload.step !== 1) return decision
       if (query.length < 2) return decision
 
-      const agentId = payload.agent.id
-      const hash = queryHash(query)
-      if (withinCooldown(cooldown.get(agentId), payload.turn, hash, config.autoRecallCooldownTurns)) {
-        return decision
+      const extras: UserMessage[] = []
+
+      // 1. Ysera：先处理用户显式记忆信号（加减分/审阅决定），使分数更新影响本轮检索
+      if (config.yseraEnabled) {
+        const report = await runYsera(ctx, store, config, query)
+        if (report) extras.push(renderStandingMessage(report))
       }
 
-      const notes = await store.search(query, { limit: config.recallLimit })
-      if (notes.length === 0) return decision
+      // 2. standing 规定层：首轮 / 变化 / 兜底 无条件注入
+      if (config.standingEnabled) {
+        const standingNotes = await store.listStanding()
+        const signature = standingSignature(standingNotes)
+        const state = standingState.get(agentId)
+        if (shouldInjectStanding(state, payload.turn, signature, config.standingReinjectEvery)) {
+          const block = renderStandingBlock(standingNotes, config.standingMaxNotes, config.standingCharBudget)
+          if (block) {
+            extras.push(renderStandingMessage(block))
+            standingState.set(agentId, { signature, turn: payload.turn })
+          }
+        }
+      }
 
-      const memoryMessage = renderMemoryMessage(notes.map((n) => ({
-        id: n.id,
-        title: n.title,
-        type: n.type,
-        status: n.status,
-        confidence: n.confidence,
-        path: n.path,
-        body: n.body,
-      })))
-      cooldown.set(agentId, { hash, turn: payload.turn })
-      if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: true, notes: notes.length })
-      ctx.logger.info('memory-cluster: 自动预检索注入 %d 条记忆 turn=%d agent=%s', notes.length, payload.turn, agentId)
-      return { kind: 'enter', messages: [...decision.messages, memoryMessage] }
+      // 3. autoRecall：规律记忆查询注入（沿用 P1 冷却）
+      if (config.autoRecall) {
+        const hash = queryHash(query)
+        if (!withinCooldown(cooldown.get(agentId), payload.turn, hash, config.autoRecallCooldownTurns)) {
+          const notes = await store.search(query, { limit: config.recallLimit })
+          if (notes.length > 0) {
+            extras.push(renderMemoryMessage(notes.map((n) => ({
+              id: n.id,
+              title: n.title,
+              type: n.type,
+              status: n.status,
+              score: n.score,
+              path: n.path,
+              body: n.body,
+            }))))
+            cooldown.set(agentId, { hash, turn: payload.turn })
+            if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: true, notes: notes.length })
+          }
+        }
+      }
+
+      if (extras.length === 0) return decision
+      ctx.logger.info('memory-cluster: pre-step 注入 %d 条附加消息 turn=%d agent=%s', extras.length, payload.turn, agentId)
+      return { kind: 'enter', messages: [...decision.messages, ...extras] }
     } catch (error) {
       // fail-open：任何异常不注入、不抛错
       if (config.recallTrace) {

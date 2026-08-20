@@ -1,21 +1,51 @@
 /**
  * Memory Note 数据模型与 frontmatter 解析。
  *
- * 记忆库载体是 Obsidian Vault 中的原子 Markdown Note（见设计文档：
- * schema 字段 id/type/status/domain/path + 正文五段）。
+ * v0.2 模型（G9）：
+ * - 记忆分两类：规定（type: standing，仅用户写入 _standing/，无分数）与规律（动态分数）。
+ * - 规律类置信度改为 1~9 动态数字（source 决定初始分：user=5 / agent=3），
+ *   实践成功 +1 / 失败 -1；到 10 冻结（frozen）待人工审核；到 0 删除。
+ * - Active 记忆初始 20 分，同样实践 ±1；降到 0 时锁定（locked）待用户决定删除/重置。
+ * - 兼容旧格式：confidence: high/medium/low 自动映射为 score 5/3/2。
+ *
  * 本模块只依赖 Node 内置能力，不引入 YAML 库——schema 的 frontmatter
  * 只用标量 + 行内数组两种形态，手写一个最小解析器即可。
  */
 
-/** 允许的 Note 类型（封闭集合）。 */
+/** 允许的 Note 类型（封闭集合）。standing = 规定/禁令层（仅用户写，见 _standing/）。 */
 export const NOTE_TYPES = [
-  'evidence', 'fact', 'case', 'rule', 'procedure', 'decision', 'cluster',
+  'evidence', 'fact', 'case', 'rule', 'procedure', 'decision', 'cluster', 'standing',
 ] as const
 
-/** 生命周期状态。 */
+/** 生命周期状态。locked = active 分数归零后的待复核锁定态。 */
 export const NOTE_STATUSES = [
-  'candidate', 'active', 'superseded', 'archived', 'rejected',
+  'candidate', 'active', 'locked', 'superseded', 'archived', 'rejected',
 ] as const
+
+/** 分数来源（决定候选初始分）：user=用户明确指令(5)，agent=Agent 发现/提议(3)。 */
+export const SCORE_SOURCES = ['user', 'agent'] as const
+
+/** 候选分数初始值。 */
+export const INITIAL_SCORE = { user: 5, agent: 3 } as const
+
+/** 候选记忆固化阈值：分数达到该值则冻结，进入审阅清单等待人工审核。 */
+export const FREEZE_SCORE = 10
+
+/** 候选记忆删除阈值：分数降到该值直接删除（事件日志留痕）。 */
+export const DELETE_SCORE = 0
+
+/** active 记忆初始分数（已审阅，起点高）。 */
+export const ACTIVE_INITIAL_SCORE = 20
+
+/** active 记忆锁定阈值：降到该值锁定为待复核状态。 */
+export const LOCK_SCORE = 0
+
+/** 旧 confidence 字段到数字分数的兼容映射。 */
+export const CONFIDENCE_TO_SCORE: Record<string, number> = {
+  high: 5,
+  medium: 3,
+  low: 2,
+}
 
 export interface MemoryNote {
   /** 仓库内相对路径（稳定 id 即文件名）。 */
@@ -24,8 +54,14 @@ export interface MemoryNote {
   title: string
   type: string
   status: string
-  /** 证据强度：high=用户明确指令/可复现验证；medium/low=普通推断（默认）。 */
-  confidence: string
+  /** 动态置信度（1~9 候选；active 初始 20）。standing 无分数。 */
+  score: number
+  /** 来源：user=用户明确指令；agent=Agent 发现/提议。 */
+  source: string
+  /** 候选达到 FREEZE_SCORE 后冻结（不再随实践变化），等待人工审核。 */
+  frozen: boolean
+  /** 最近一次分数调整时间（ISO），无调整则为空。 */
+  lastAdjusted: string
   domain: string[]
   /** 关键词路径，范围由大至小，≤3 段。 */
   path: string[]
@@ -72,19 +108,34 @@ function parseFrontmatter(source: string): Record<string, string> {
   return result
 }
 
+/** 从旧 confidence 或缺失字段推导分数（兼容迁移）。 */
+export function deriveScore(fm: Record<string, string>): number {
+  if (fm.score !== undefined) {
+    const parsed = Number(fm.score)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  const mapped = CONFIDENCE_TO_SCORE[fm.confidence ?? '']
+  if (mapped !== undefined) return mapped
+  return INITIAL_SCORE.agent
+}
+
 /** 从 Markdown 全文解析出 MemoryNote。 */
 export function parseNote(source: string, file: string): MemoryNote {
   const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source)
   const fm = fmMatch ? parseFrontmatter(fmMatch[1]) : {}
   const body = fmMatch ? source.slice(fmMatch[0].length).trim() : source
   const titleMatch = /^#\s+(.+)$/m.exec(body)
+  const type = fm.type ?? 'rule'
   return {
     file,
     id: fm.id ?? file.replace(/\.md$/i, ''),
     title: titleMatch ? titleMatch[1].trim() : fm.title ?? fm.id ?? file,
-    type: fm.type ?? 'rule',
+    type,
     status: fm.status ?? 'candidate',
-    confidence: fm.confidence ?? 'medium',
+    score: type === 'standing' ? 0 : deriveScore(fm),
+    source: fm.source === 'user' ? 'user' : 'agent',
+    frozen: fm.frozen === 'true',
+    lastAdjusted: fm.lastAdjusted ?? '',
     domain: fm.domain ? parseInlineArray(fm.domain) : [],
     path: fm.path ? parseInlineArray(fm.path) : [],
     created: fm.created ?? '',
@@ -93,16 +144,19 @@ export function parseNote(source: string, file: string): MemoryNote {
   }
 }
 
-/** 将结构化输入渲染为一篇 Memory Note 的 Markdown 全文。 */
+/** 将结构化输入渲染为一篇规律类 Memory Note 的 Markdown 全文（standing 由用户手写）。 */
 export function renderNote(note: {
   id: string
   title: string
   type: string
   status: string
-  confidence: string
+  score: number
+  source: string
+  frozen: boolean
   domain: string[]
   path: string[]
   created: string
+  lastAdjusted: string
   rule: string
   trigger: string
   action: string
@@ -115,11 +169,14 @@ id: "${note.id}"
 title: "${note.title.replace(/"/g, '""')}"
 type: ${note.type}
 status: ${note.status}
-confidence: ${note.confidence}
+score: ${note.score}
+source: ${note.source}
+frozen: ${note.frozen}
 domain: ${yaml(note.domain)}
 path: ${yaml(note.path)}
 created: ${note.created}
 updated: ${note.created}
+lastAdjusted: ${note.lastAdjusted}
 ---
 
 # ${note.title}

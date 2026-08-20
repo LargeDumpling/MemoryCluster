@@ -13,3 +13,11 @@
       config:
         memoryVaultPath: ''
         recallLimit: 8
+        autoRecall: false
+        autoRecallCooldownTurns: 3
+        recallTrace: false
+        standingEnabled: true
+        standingMaxNotes: 20
+        standingCharBudget: 2000
+        standingReinjectEvery: 10
+        yseraEnabled: true

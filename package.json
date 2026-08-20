@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-cluster",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Agent long-term memory plugin for DeepSeek Harness (DSH): evidence-driven, user-reviewed memory stored in an Obsidian Vault, with keyword-path placement and progressive-disclosure recall.",
   "type": "module",
   "main": "dist/index.js",
