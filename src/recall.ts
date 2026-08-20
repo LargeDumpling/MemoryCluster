@@ -12,6 +12,8 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { appendFile, mkdir } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
 import { renderMemoryContext } from './tools.js'
@@ -73,6 +75,18 @@ export function renderMemoryMessage(notes: Array<{ id: string; title: string; ty
   })
 }
 
+/** 追加一条 pre-step trace 到 `<vault>/AgentMemories/_system/recall-trace.jsonl`。写入失败静默忽略。 */
+export async function writeTrace(store: NoteStore, entry: Record<string, unknown>): Promise<void> {
+  if (!store.configured) return
+  try {
+    const file = join(store.memoryDir, '_system', 'recall-trace.jsonl')
+    await mkdir(dirname(file), { recursive: true })
+    await appendFile(file, `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`, 'utf8')
+  } catch {
+    // trace 写入失败不影响主流程（fail-open）
+  }
+}
+
 export function registerRecall(ctx: Context, store: NoteStore, config: Config): void {
   /** 冷却表：agentId -> 最近注入记录。 */
   const cooldown = new Map<string, CooldownEntry>()
@@ -91,6 +105,14 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
     // 绝不让记忆插件的观察/注入行为影响 agent 循环。
     try {
       const query = extractLatestUserText(payload.messages).trim()
+      const traceBase = {
+        turn: payload.turn,
+        step: payload.step,
+        agent: payload.agent.id,
+        messages: payload.messages.length,
+        query: query.slice(0, 80),
+      }
+      if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: false })
 
       // spike 模式（autoRecall=false）：只观察载荷，不注入
       if (!config.autoRecall) {
@@ -128,10 +150,21 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
         body: n.body,
       })))
       cooldown.set(agentId, { hash, turn: payload.turn })
+      if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: true, notes: notes.length })
       ctx.logger.info('memory-cluster: 自动预检索注入 %d 条记忆 turn=%d agent=%s', notes.length, payload.turn, agentId)
       return { kind: 'enter', messages: [...decision.messages, memoryMessage] }
     } catch (error) {
       // fail-open：任何异常不注入、不抛错
+      if (config.recallTrace) {
+        await writeTrace(store, {
+          turn: payload.turn,
+          step: payload.step,
+          agent: payload.agent.id,
+          messages: payload.messages.length,
+          injected: false,
+          error: String(error).slice(0, 120),
+        })
+      }
       ctx.logger.warn('memory-cluster: 自动预检索失败，跳过注入: %o', error)
       return decision
     }
