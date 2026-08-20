@@ -46,13 +46,15 @@ function score(note: MemoryNote, tokens: string[]): number {
 export interface SearchOptions {
   type?: string
   domain?: string
-  status?: string
+  /** true 时包含全部候选（含中低置信）；默认召回集合 = active + 高置信候选。 */
+  includeCandidates?: boolean
   limit: number
 }
 
 export interface CreateInput {
   title: string
   type: string
+  confidence: string
   domain: string[]
   path: string[]
   rule: string
@@ -110,8 +112,11 @@ export class NoteStore {
       .filter((note) => {
         if (options.type && note.type !== options.type) return false
         if (options.domain && !note.domain.includes(options.domain)) return false
-        if (options.status) return note.status === options.status
-        return note.status === 'active'
+        // 分层召回（方案 A）：active 恒含；候选仅高置信默认放行，或显式放宽到全部候选
+        if (note.status === 'active') return true
+        if (note.status !== 'candidate') return false
+        if (options.includeCandidates) return true
+        return note.confidence === 'high'
       })
       .map((note) => ({ note, score: score(note, tokens) }))
       .filter((entry) => entry.score > 0)
@@ -129,6 +134,7 @@ export class NoteStore {
       title: input.title,
       type: input.type,
       status: 'candidate',
+      confidence: input.confidence,
       domain: input.domain.slice(0, 4),
       path: input.path.slice(0, 3),
       created: today,

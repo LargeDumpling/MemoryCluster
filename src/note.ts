@@ -24,6 +24,8 @@ export interface MemoryNote {
   title: string
   type: string
   status: string
+  /** 证据强度：high=用户明确指令/可复现验证；medium/low=普通推断（默认）。 */
+  confidence: string
   domain: string[]
   /** 关键词路径，范围由大至小，≤3 段。 */
   path: string[]
@@ -82,6 +84,7 @@ export function parseNote(source: string, file: string): MemoryNote {
     title: titleMatch ? titleMatch[1].trim() : fm.title ?? fm.id ?? file,
     type: fm.type ?? 'rule',
     status: fm.status ?? 'candidate',
+    confidence: fm.confidence ?? 'medium',
     domain: fm.domain ? parseInlineArray(fm.domain) : [],
     path: fm.path ? parseInlineArray(fm.path) : [],
     created: fm.created ?? '',
@@ -96,6 +99,7 @@ export function renderNote(note: {
   title: string
   type: string
   status: string
+  confidence: string
   domain: string[]
   path: string[]
   created: string
@@ -111,6 +115,7 @@ id: "${note.id}"
 title: "${note.title.replace(/"/g, '""')}"
 type: ${note.type}
 status: ${note.status}
+confidence: ${note.confidence}
 domain: ${yaml(note.domain)}
 path: ${yaml(note.path)}
 created: ${note.created}
