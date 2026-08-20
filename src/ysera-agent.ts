@@ -46,12 +46,16 @@ const YSERA_PERSONA = `你是 Ysera，本会话的记忆守护者子代理。你
 - action 含义：boost=反馈肯定(+1)；penalty=反馈否定(-1)；promote=冻结候选转 active；reject=冻结候选拒绝；delete=locked 记忆删除；reset=locked 记忆重置。
 - 必须原样回显 request_id。`
 
-/** 预筛：消息是否"可能涉及记忆反馈/审阅"（宽信号，命中与否交给 Ysera 最终判定）。 */
+/** 预筛：消息是否"可能涉及记忆反馈/审阅"（宽信号，最终判定交给 Ysera 的 is_feedback）。 */
 export function looksLikeFeedback(text: string): boolean {
   if (!text || PLUGIN_MARKERS.some((m) => text.includes(m))) return false
   if (/\bmem-\d{8}-[0-9a-f]{8}\b/i.test(text)) return true
-  if (/(?:有用|没用|没问题|没毛病|没错|是对的|正确|有效|无效|失败|帮了忙|有问题|别这样|纠正|不是这样|不太对|实践成功|验证成功)/.test(text)) return true
+  // 反馈/审阅表达（含口语变体：没啥问题/没什么问题/没错…；"不错/挺好"等由名词触发词兜底）
+  if (/(?:有用|没用|没啥问题|没什么问题|没问题|没毛病|没错|是对的|正确|有效|无效|失败|帮了忙|有问题|别这样|纠正|不是这样|不太对|实践成功|验证成功)/.test(text)) return true
+  // 审阅决定词
   if (/(?:转\s*active|转正|采纳|同意加入|拒绝|不采纳|否决|不要了|删除|删掉|删了|移除|重置|恢复)/.test(text)) return true
+  // 提及记忆类名词（"X 那条记忆…"；命中后由 Ysera 判定是否真是反馈）
+  if (/(?:记忆|规则|偏好|规定)/.test(text)) return true
   return false
 }
 
