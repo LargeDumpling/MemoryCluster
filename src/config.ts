@@ -40,7 +40,7 @@ export const Config = z.object({
   standingMaxNotes: z.number().default(20).description('standing 注入条数硬上限'),
   standingCharBudget: z.number().default(2000).description('standing 注入总字符预算'),
   standingReinjectEvery: z.number().default(10).description('standing 兜底重注入间隔（轮数）'),
-  guardianEnabled: z.boolean().default(true).description('自动加减分与审阅决定处理（L1，默认开启）'),
+  guardianEnabled: z.boolean().default(true).description('记忆守护者：预筛反馈并委托常驻子代理判读，自动加减分与审阅决定处理（默认开启）'),
 })
 
 export const DEFAULT_CONFIG: Config = {

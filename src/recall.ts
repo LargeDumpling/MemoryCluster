@@ -2,16 +2,18 @@
  * P1 自动预检索（recall）+ P2 standing 规定层 + Ysera 守护者集成。
  *
  * 全部挂在 agent/pre-step waterfall 钩子上，执行顺序（同一 try/catch fail-open 内）：
- *   1. Ysera：处理用户消息中的显式记忆信号（加减分/审阅决定），先于检索执行，
- *      使分数更新立即影响本轮检索；
+ *   1. Ysera：预筛命中的消息**异步委托**本会话常驻 Ysera 子代理判读（不阻塞本轮；
+ *      结果经子代理 turn 结束监听回传并暂存报告，下一轮注入）；
  *   2. standing：无条件注入 _standing/ 规定（首轮 + 内容签名变化 + 每 N 轮兜底）；
- *   3. autoRecall：按查询检索规律记忆并注入（沿用 P1 的冷却机制）。
+ *   3. autoRecall：按查询检索规律记忆并注入（沿用 P1 的冷却机制）；
+ *   4. Ysera 报告：上轮判读已应用时，注入中性"已更新记忆库"报告。
  *
  * 安全设计（对齐 DSH 官方 dsh-plan-mode 的 pre-step 监听器）：
  * - fail-open：任何异常只记日志并原样返回 decision，绝不抛错拖垮 agent 循环；
  * - autoRecall=false（默认）时跳过规律注入；standing/ysera 只读或受配置开关控制。
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { appendFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -19,7 +21,7 @@ import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
 import type { MemoryNote } from './note.js'
 import { renderMemoryContext, renderStandingBlock } from './tools.js'
-import { runYsera } from './ysera.js'
+import type { YseraAgent } from './ysera-agent.js'
 
 /** agent/pre-step 载荷的宽松结构（避免依赖未发布的精确类型）。 */
 export interface PreStepPayload {
@@ -118,7 +120,7 @@ export async function writeTrace(store: NoteStore, entry: Record<string, unknown
   }
 }
 
-export function registerRecall(ctx: Context, store: NoteStore, config: Config): void {
+export function registerRecall(ctx: Context, store: NoteStore, config: Config, yseraAgent: YseraAgent): void {
   /** 冷却表：agentId -> 最近注入记录。 */
   const cooldown = new Map<string, CooldownEntry>()
   /** standing 注入状态表：agentId -> { signature, turn }。 */
@@ -167,10 +169,9 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
 
       const extras: UserMessage[] = []
 
-      // 1. Ysera：先处理用户显式记忆信号（加减分/审阅决定），使分数更新影响本轮检索
+      // 1. Ysera：预筛命中的消息异步委托本会话常驻子代理判读（不阻塞本轮）
       if (config.guardianEnabled) {
-        const report = await runYsera(ctx, store, config, query)
-        if (report) extras.push(renderStandingMessage(report))
+        void yseraAgent.handleUserMessage(payload.agent as unknown as Agent, query)
       }
 
       // 2. standing 规定层：首轮 / 变化 / 兜底 无条件注入
@@ -205,6 +206,14 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
             cooldown.set(agentId, { hash, turn: payload.turn })
             if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: true, notes: notes.length })
           }
+        }
+      }
+
+      // 4. Ysera 报告：上轮判读已应用时注入（中性文案）
+      if (config.guardianEnabled) {
+        const reports = yseraAgent.takePendingReports(agentId)
+        if (reports && reports.length > 0) {
+          extras.push(renderStandingMessage(`<guardian-report>\n已更新记忆库：\n${reports.map((r) => `- ${r}`).join('\n')}\n</guardian-report>`))
         }
       }
 

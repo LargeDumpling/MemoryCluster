@@ -5,9 +5,10 @@
  * - 载体：用户 Obsidian Vault 的 `AgentMemories/` 目录（WebDAV 多端同步）；
  * - 记忆分两类：规定（standing，`_standing/`，仅用户写，无条件注入）与规律（动态分数池）；
  * - 规律记忆动态分数（user 源 5 / agent 源 3，实践 ±1，10 固化待审、0 删除、active 20 分、
- *   归零锁定待复核），加减分与审阅决定统一由记忆守护者 Ysera 执行；
+ *   归零锁定待复核），加减分与审阅决定由记忆守护者统一执行；
+ * - 守护者 = 每会话常驻子代理（LLM 判读反馈/审阅意图）+ 插件确定性应用（审计留痕）；
  * - 工具：memory_search（检索）、memory_add（写入候选）；命令：/memory-recall、
- *   /memory-standing、/memory-review（召唤 Ysera）；
+ *   /memory-standing、/memory-review；
  * - 事件日志：_system/events.jsonl（append-only 审计，P4 事件日志种子）。
  *
  * 使用：bundle 行 config 中设置 memoryVaultPath 后即可用。
@@ -18,16 +19,19 @@ import { NoteStore } from './store.js'
 import { registerTools } from './tools.js'
 import { registerCommands } from './commands.js'
 import { registerRecall } from './recall.js'
+import { YseraAgent } from './ysera-agent.js'
 
 export const name = 'memory-cluster'
-export const inject = ['tools', 'commands']
+export const inject = ['tools', 'commands', 'subagents', 'sessionQuery']
 
 export function apply(ctx: Context, config?: Partial<Config>): void {
   const merged: Config = { ...DEFAULT_CONFIG, ...config }
   const store = new NoteStore(merged.memoryVaultPath)
+  const yseraAgent = new YseraAgent(ctx, store, merged)
+  void yseraAgent.init()
   registerTools(ctx, store, merged.recallLimit)
   registerCommands(ctx, store, merged)
-  registerRecall(ctx, store, merged)
+  registerRecall(ctx, store, merged, yseraAgent)
   ctx.logger.info(
     store.configured
       ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`
@@ -37,5 +41,7 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
 
 export { Config }
 export { NoteStore }
-export { parseYseraSignals, runYsera } from './ysera.js'
+export { YseraAgent }
+export { looksLikeFeedback } from './ysera-agent.js'
+export { parseJudgeJson, applyOperation, type OperationKind } from './ysera.js'
 export type { MemoryNote } from './note.js'
