@@ -30,7 +30,7 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   registerRecall(ctx, store, merged)
   ctx.logger.info(
     store.configured
-      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} ysera=${merged.yseraEnabled}）`
+      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`
       : 'MemoryCluster 已加载，但未配置 memoryVaultPath（记忆功能暂时不可用）',
   )
 }

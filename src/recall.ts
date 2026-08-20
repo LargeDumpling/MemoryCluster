@@ -149,7 +149,7 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
       if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: false })
 
       // spike 模式：全部关闭时只观察载荷，不注入
-      if (!config.autoRecall && !config.standingEnabled && !config.yseraEnabled) {
+      if (!config.autoRecall && !config.standingEnabled && !config.guardianEnabled) {
         ctx.logger.info(
           'memory-cluster: pre-step 观察 turn=%d step=%d agent=%s messages=%d 用户文本=%s',
           payload.turn,
@@ -168,7 +168,7 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
       const extras: UserMessage[] = []
 
       // 1. Ysera：先处理用户显式记忆信号（加减分/审阅决定），使分数更新影响本轮检索
-      if (config.yseraEnabled) {
+      if (config.guardianEnabled) {
         const report = await runYsera(ctx, store, config, query)
         if (report) extras.push(renderStandingMessage(report))
       }

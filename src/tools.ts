@@ -55,7 +55,7 @@ export function renderStandingBlock(
   if (notes.length === 0) return ''
   const lines = [
     '<standing-instructions>',
-    '⚠ 以下为记忆守护者 Ysera 守护的 standing 规定层：由用户直接写入的禁令/偏好，Agent 不可修改、不可评分。',
+    '⚠ 以下为 standing 规定层：由用户直接写入的禁令/偏好，Agent 不可修改、不可评分。',
     '这些规则不依赖实践评分，必须无条件遵守；若与用户当前指令冲突，以用户当前指令为准。',
     '',
   ]
@@ -151,7 +151,7 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
       '向长期记忆库写入一条候选记忆（status=candidate，动态分数参与召回）。'
       + 'source=user（用户明确指令，初始 5 分）仅当触发写入的当前用户消息含明确记忆指令（"记住…/以后要…/别忘了…"）时可用，'
       + '否则必须 source=agent（Agent 自主发现/你同意的提议，初始 3 分）。'
-      + '分数由记忆守护者 Ysera 按实践结果自动调整，你无需也不可指定分数。'
+      + '分数由记忆守护者按实践结果自动调整，你无需也不可指定分数。'
       + 'standing 规定（禁令）仅由用户直接在 Obsidian 的 _standing/ 目录写入，Agent 不可创建。'
       + '适用于：用户明确纠正/要求记住、发现稳定的环境事实或工具怪癖、提炼出可复用的规则。'
       + '不要写入一次性任务状态与临时 TODO。'
@@ -183,7 +183,7 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
       render(_args, value: unknown): Array<{ type: 'text'; text: string }> {
         const { id, file, status, score, source } = value as { id: string; file: string; status: string; score: number; source: string }
         const origin = source === 'user' ? '（用户明确指令，起点 5 分）' : '（Agent 发现，起点 3 分）'
-        return [{ type: 'text', text: `已写入候选记忆 ${id}（状态：${status}，分数：${score}，来源：${source}${origin}）。\n文件：${file}\n分数将由记忆守护者 Ysera 按实践结果调整；达到 10 分固化后会进入审阅清单，由你决定是否转 active。` }]
+        return [{ type: 'text', text: `已写入候选记忆 ${id}（状态：${status}，分数：${score}，来源：${source}${origin}）。\n文件：${file}\n分数将由记忆守护者按实践结果调整；达到 10 分固化后会进入审阅清单，由你决定是否转 active。` }]
       },
     },
     async execute(args) {

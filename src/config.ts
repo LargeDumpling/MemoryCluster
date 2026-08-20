@@ -26,8 +26,8 @@ export interface Config {
   standingCharBudget: number
   /** standing 兜底重注入轮数：距上次注入超过该值则强制重注入。 */
   standingReinjectEvery: number
-  /** Ysera 守护者（L1）开关：识别显式反馈并自动加减分/处理审阅决定。 */
-  yseraEnabled: boolean
+  /** 记忆守护者（L1）开关：识别显式反馈并自动加减分/处理审阅决定。 */
+  guardianEnabled: boolean
 }
 
 export const Config = z.object({
@@ -40,7 +40,7 @@ export const Config = z.object({
   standingMaxNotes: z.number().default(20).description('standing 注入条数硬上限'),
   standingCharBudget: z.number().default(2000).description('standing 注入总字符预算'),
   standingReinjectEvery: z.number().default(10).description('standing 兜底重注入间隔（轮数）'),
-  yseraEnabled: z.boolean().default(true).description('Ysera 记忆守护者（L1）：显式反馈自动加减分与审阅决定处理'),
+  guardianEnabled: z.boolean().default(true).description('记忆守护者（L1）：显式反馈自动加减分与审阅决定处理'),
 })
 
 export const DEFAULT_CONFIG: Config = {
@@ -53,5 +53,5 @@ export const DEFAULT_CONFIG: Config = {
   standingMaxNotes: 20,
   standingCharBudget: 2000,
   standingReinjectEvery: 10,
-  yseraEnabled: true,
+  guardianEnabled: true,
 }

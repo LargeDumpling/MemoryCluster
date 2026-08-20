@@ -20,4 +20,4 @@
         standingMaxNotes: 20
         standingCharBudget: 2000
         standingReinjectEvery: 10
-        yseraEnabled: true
+        guardianEnabled: true

@@ -18,7 +18,7 @@ import type { Config } from './config.js'
 const ID_PATTERN = /\bmem-\d{8}-[0-9a-f]{8}\b/gi
 
 /** 我们自己的注入块标记：Ysera 绝不把插件注入文本当作反馈处理。 */
-const PLUGIN_MARKERS = ['<memory-context>', '<standing-instructions>', '<ysera-report>']
+const PLUGIN_MARKERS = ['<memory-context>', '<standing-instructions>', '<guardian-report>']
 
 /** 审阅决定词。 */
 const KEYWORDS = {
@@ -64,7 +64,7 @@ export function parseYseraSignals(text: string): YseraSignal[] {
  * 失败项静默跳过并记日志，绝不抛错（fail-open 由调用方兜底）。
  */
 export async function runYsera(ctx: Context, store: NoteStore, config: Config, userText: string): Promise<string | null> {
-  if (!config.yseraEnabled || !store.configured) return null
+  if (!config.guardianEnabled || !store.configured) return null
   const signals = parseYseraSignals(userText)
   if (signals.length === 0) return null
 
@@ -86,7 +86,7 @@ export async function runYsera(ctx: Context, store: NoteStore, config: Config, u
     }
   }
   if (reports.length === 0) return null
-  return `<ysera-report>\nYsera 已处理你的记忆指令：\n${reports.map((r) => `- ${r}`).join('\n')}\n</ysera-report>`
+  return `<guardian-report>\n记忆守护者已处理你的记忆指令：\n${reports.map((r) => `- ${r}`).join('\n')}\n</guardian-report>`
 }
 
 /** 对单条记忆执行一个动作；返回人类可读结果，null 表示无需处理/无法处理。 */

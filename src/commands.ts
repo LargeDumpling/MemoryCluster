@@ -69,7 +69,7 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
       const block = renderStandingBlock(notes, config.standingMaxNotes, config.standingCharBudget)
       const totalChars = notes.reduce((sum, n) => sum + n.body.length, 0)
       const lines = [
-        'standing 规定层（Ysera 守护）：',
+        'standing 规定层：',
         `预算：${notes.length}/${config.standingMaxNotes} 条，约 ${totalChars}/${config.standingCharBudget} 字符`,
         '',
         block,
@@ -80,14 +80,14 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
 
   ctx.commands.register({
     name: 'memory-review',
-    description: '召唤记忆守护者 Ysera：查看审阅清单（固化待转 active 的候选 / 分数归零待复核的 active）',
+    description: '查看审阅清单（固化待转 active 的候选 / 分数归零待复核的 active）',
     handler: async (): Promise<CommandResult> => {
       if (!store.configured) {
         return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
       }
       const queue = await store.reviewQueue()
       const lines = [
-        '🦎 Ysera（梦境守护者）向你报告：',
+        '记忆守护者向你报告：',
         '',
       ]
       if (queue.frozen.length === 0 && queue.locked.length === 0) {
@@ -109,7 +109,7 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
         }
       }
       lines.push('')
-      lines.push('直接在对话中回复你的决定即可，Ysera 会处理并在处理后向你报告。')
+      lines.push('直接在对话中回复你的决定即可，守护者会处理并在处理后向你报告。')
       return { kind: 'success', text: lines.join('\n') }
     },
   })
