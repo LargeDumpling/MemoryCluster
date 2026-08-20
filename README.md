@@ -10,7 +10,7 @@
 
 ## 核心设计（摘要）
 
-- **载体**：用户自己的 Obsidian Vault（`Agent Memory/` 目录）——插件只读写该目录，不内置任何记忆数据；用户边用边积累。
+- **载体**：用户自己的 Obsidian Vault（`AgentMemories/` 目录）——插件只读写该目录，不内置任何记忆数据；用户边用边积累。
 - **写入**：任务后提炼候选经验 → 用户逐条/整体审阅 → 写入原子 Memory Note（关键词路径落位）。
 - **召回**：任务前预检索 3~8 条高相关记忆注入上下文；任务中按需深度检索。
 - **结构**：关键词路径自动落位 + 聚类记忆（共同点摘要 + 差异索引表）实现上下文渐进披露。
@@ -37,7 +37,7 @@ cd ~/.dsh/profiles/web && pnpm add /home/GitRepository/MemoryCluster
 ```yaml
 - id: memory-cluster
   config:
-    memoryVaultPath: '/path/to/your/Obsidian Vault'   # 记忆库 = <vault>/Agent Memory/
+    memoryVaultPath: '/path/to/your/Obsidian Vault'   # 记忆库 = <vault>/AgentMemories/
     recallLimit: 8
 ```
 

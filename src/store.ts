@@ -2,7 +2,7 @@
  * NoteStore：以 Obsidian Vault 为载体的记忆读写与检索。
  *
  * MVP 约定（对应 G7/项目设计）：
- * - 记忆库根目录 = `<vault>/Agent Memory/`，Note 平铺存放（type 用 YAML 区分）；
+ * - 记忆库根目录 = `<vault>/AgentMemories/`，Note 平铺存放（type 用 YAML 区分）；
  * - `_system/` 为机器生成区，检索时跳过；
  * - 无 SQLite：规模在几百条 Note 时直接扫描文件即可（实测毫秒级）；
  * - 写入只产生 `candidate` 状态，审阅后由用户在 Obsidian 中改为 `active`。
@@ -66,7 +66,7 @@ export class NoteStore {
   constructor(readonly vaultPath: string) {}
 
   get memoryDir(): string {
-    return join(this.vaultPath, 'Agent Memory')
+    return join(this.vaultPath, 'AgentMemories')
   }
 
   get configured(): boolean {
