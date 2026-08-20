@@ -86,7 +86,7 @@ export async function runYsera(ctx: Context, store: NoteStore, config: Config, u
     }
   }
   if (reports.length === 0) return null
-  return `<guardian-report>\n记忆守护者已处理你的记忆指令：\n${reports.map((r) => `- ${r}`).join('\n')}\n</guardian-report>`
+  return `<guardian-report>\n已更新记忆库：\n${reports.map((r) => `- ${r}`).join('\n')}\n</guardian-report>`
 }
 
 /** 对单条记忆执行一个动作；返回人类可读结果，null 表示无需处理/无法处理。 */

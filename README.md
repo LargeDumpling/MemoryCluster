@@ -6,7 +6,7 @@
 
 ## 状态
 
-✅ MVP v0.1 → v0.1.1（分层召回）→ **v0.2（G9：动态分数 + standing 规定层 + 记忆守护者）** 已实现并通过冒烟测试。
+✅ MVP v0.1 → v0.1.1（分层召回）→ **v0.2（G9：动态分数 + standing 规定层 + 自动评分与审阅）** 已实现并通过冒烟测试。
 
 ## 核心设计（摘要）
 
@@ -14,7 +14,7 @@
 - **两类记忆**：
   - **规定（standing）**：`AgentMemories/_standing/`，**仅用户直接写入**的禁令/偏好，无条件注入每会话上下文（首轮 + 内容变化 + 每 10 轮兜底），不参与评分；Agent 不可创建/修改。
   - **规律**：动态分数池。候选初始分由来源决定（用户明确指令 5 分 / Agent 发现 3 分），实践成功 +1、失败 -1；**分数到 10 固化**进入审阅清单（`/memory-review`），**降到 0 删除**；已审阅（active）初始 20 分，同样实践 ±1，**归零锁定**待复核（删除或重置）。
-- **记忆守护者**：统一执行加减分与审阅决定（识别用户消息中的显式记忆引用与反馈/决定词），工作 Agent 不参与记忆管理；所有操作写 `_system/events.jsonl` 审计日志。
+- **自动评分与审阅**：系统统一执行加减分与审阅决定（识别用户消息中的显式记忆引用与反馈/决定词），工作 Agent 不参与记忆管理；所有操作写 `_system/events.jsonl` 审计日志。
 - **召回（v0.2）**：候选与 active 都参与召回（候选带 `【未审阅·N分】` 标注），排序按相关性与分数加权；standing 不参与检索（已被无条件注入）。
 
 ## 命令与工具
@@ -56,7 +56,7 @@ cd ~/.dsh/profiles/web && pnpm add /home/GitRepository/MemoryCluster
     standingMaxNotes: 20
     standingCharBudget: 2000
     standingReinjectEvery: 10
-    guardianEnabled: true   # 记忆守护者（默认开启）
+    guardianEnabled: true   # 自动评分与审阅（默认开启）
 ```
 
 插件开发与行为约束见 [COMPLIANCE.md](COMPLIANCE.md)。

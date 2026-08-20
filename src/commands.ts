@@ -87,29 +87,29 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
       }
       const queue = await store.reviewQueue()
       const lines = [
-        '记忆守护者向你报告：',
+        '记忆审阅清单：',
         '',
       ]
       if (queue.frozen.length === 0 && queue.locked.length === 0) {
-        lines.push('一切安宁——审阅清单是空的。记忆的梦境里没有需要你裁决的候选。')
-        lines.push('（候选分数达到 10 会自动固化进入此清单；active 分数归零会锁定待复核。）')
+        lines.push('（空）没有待处理的记忆。')
+        lines.push('候选分数达到 10 会自动固化进入此清单；active 分数归零会锁定待复核。')
         return { kind: 'success', text: lines.join('\n') }
       }
       if (queue.frozen.length > 0) {
-        lines.push(`【待你裁决 · 已固化的候选】${queue.frozen.length} 条（分数已冻结，等待转 active 或拒绝）`)
+        lines.push(`【已固化的候选】${queue.frozen.length} 条（分数已冻结，待决定：转 active 或拒绝）`)
         for (const note of queue.frozen) {
           lines.push(`- ${note.id}「${note.title}」（分数 ${note.score}）→ 回复「${note.id} 转 active」或「${note.id} 拒绝」`)
         }
         lines.push('')
       }
       if (queue.locked.length > 0) {
-        lines.push(`【待你裁决 · 已锁定的记忆】${queue.locked.length} 条（active 分数归零，等待删除或重置）`)
+        lines.push(`【已锁定的记忆】${queue.locked.length} 条（active 分数归零，待决定：删除或重置）`)
         for (const note of queue.locked) {
           lines.push(`- ${note.id}「${note.title}」（分数 ${note.score}）→ 回复「${note.id} 删除」或「${note.id} 重置」`)
         }
       }
       lines.push('')
-      lines.push('直接在对话中回复你的决定即可，守护者会处理并在处理后向你报告。')
+      lines.push('在对话中回复你的决定即可，处理结果会同步在回复中。')
       return { kind: 'success', text: lines.join('\n') }
     },
   })
