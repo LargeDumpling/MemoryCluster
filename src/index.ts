@@ -14,6 +14,7 @@ import { Config, DEFAULT_CONFIG } from './config.js'
 import { NoteStore } from './store.js'
 import { registerTools } from './tools.js'
 import { registerCommands } from './commands.js'
+import { registerRecall } from './recall.js'
 
 export const name = 'memory-cluster'
 export const inject = ['tools', 'commands']
@@ -23,9 +24,10 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   const store = new NoteStore(merged.memoryVaultPath)
   registerTools(ctx, store, merged.recallLimit)
   registerCommands(ctx, store, merged)
+  registerRecall(ctx, store, merged)
   ctx.logger.info(
     store.configured
-      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}`
+      ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall}）`
       : 'MemoryCluster 已加载，但未配置 memoryVaultPath（记忆功能暂时不可用）',
   )
 }
