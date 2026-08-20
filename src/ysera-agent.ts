@@ -54,21 +54,11 @@ interface SessionRecord {
 
 type SessionMap = Record<string, SessionRecord>
 
-interface PendingRequest {
-  requestId: string
-  sessionId: string
-  childId: string
-  resolve: (report: string | null) => void
-  timer: NodeJS.Timeout
-}
-
 export class YseraAgent {
   /** sessionId -> childId（跨进程持久）。 */
   private sessions = new Map<string, string>()
   /** 会话内判读去重：同一会话同一时刻最多 1 个在飞。 */
   private inFlight = new Set<string>()
-  /** childId -> 在飞请求（结果回传时按 request_id 校验并 resolve）。 */
-  private pendingRequests = new Map<string, PendingRequest>()
   /** 长生命周期取消信号（不主动中止，仅满足 API 签名）。 */
   private signal = new AbortController().signal
   private initialized = false
@@ -90,7 +80,6 @@ export class YseraAgent {
       for (const [sessionId, record] of Object.entries(parsed)) {
         if (typeof record?.childId === 'string') {
           this.sessions.set(sessionId, record.childId)
-          this.setupChildListener(record.childId)
         }
       }
     } catch {
@@ -100,7 +89,9 @@ export class YseraAgent {
 
   /**
    * 转交判读（供 memory_guardian 工具调用）：同步等待本会话 Ysera 判读完成。
-   * @returns 处理报告（null = 无操作/失败）。
+   * 结果收集：followup 后**轮询**子代理会话，直到最后一条 assistant 消息
+   * 的 request_id 与本请求匹配（规避子代理初始化回合的 turn 结束事件抢跑）。
+   * @returns 处理报告（null = 无操作/失败/超时）。
    */
   async judge(parent: Agent, userText: string): Promise<string | null> {
     if (!this.config.guardianEnabled || !this.store.configured) return null
@@ -110,36 +101,73 @@ export class YseraAgent {
     }
 
     this.inFlight.add(parent.id)
-    const childId = await this.ensureChild(parent).catch((error: unknown) => {
-      this.ctx.logger.warn('memory-cluster: 创建/获取 Ysera 子代理失败: %o', error)
-      this.inFlight.delete(parent.id)
-      return null
-    })
-    if (!childId) return null
-
-    return await new Promise<string | null>((resolve) => {
+    try {
+      const childId = await this.ensureChild(parent)
       const requestId = randomUUID().slice(0, 8)
-      const timer = setTimeout(() => {
-        this.pendingRequests.delete(childId)
-        this.inFlight.delete(parent.id)
-        this.ctx.logger.warn('memory-cluster: Ysera 判读超时 request=%s', requestId)
-        resolve(null)
-      }, JUDGE_TIMEOUT_MS)
-      this.pendingRequests.set(childId, { requestId, sessionId: parent.id, childId, resolve, timer })
-      void this.buildCatalog().then((catalog) => {
-        const prompt: ContentBlock[] = [{ type: 'text', text: this.buildJudgePrompt(requestId, userText, catalog) }]
-        return this.ctx.subagents.followup(parent, childId as SessionId, prompt, {
-          source: { kind: 'plugin', plugin: 'memory-cluster' },
-          signal: this.signal,
-        })
-      }).catch((error: unknown) => {
-        clearTimeout(timer)
-        this.pendingRequests.delete(childId)
-        this.inFlight.delete(parent.id)
-        this.ctx.logger.warn('memory-cluster: 委托 Ysera 失败: %o', error)
-        resolve(null)
+      const catalog = await this.buildCatalog()
+      const prompt: ContentBlock[] = [{ type: 'text', text: this.buildJudgePrompt(requestId, userText, catalog) }]
+      await this.ctx.subagents.followup(parent, childId as SessionId, prompt, {
+        source: { kind: 'plugin', plugin: 'memory-cluster' },
+        signal: this.signal,
       })
-    })
+      this.ctx.logger.info('memory-cluster: 已委托 Ysera 判读 request=%s child=%s', requestId, childId)
+      return await this.pollJudgment(childId, requestId, parent.id)
+    } catch (error) {
+      this.ctx.logger.warn('memory-cluster: 委托 Ysera 失败: %o', error)
+      return null
+    } finally {
+      this.inFlight.delete(parent.id)
+    }
+  }
+
+  /** 轮询子代理会话直到出现本 request_id 的判读（每 1s，最多 JUDGE_TIMEOUT_MS）。 */
+  private async pollJudgment(childId: string, requestId: string, sessionId: string): Promise<string | null> {
+    const deadline = Date.now() + JUDGE_TIMEOUT_MS
+    let lastError = ''
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 1000))
+      try {
+        const snapshot = await this.ctx.sessionQuery.readSession(childId as never)
+        const events = snapshot.events as Array<{ type: string; data?: unknown }>
+        let text = ''
+        for (let i = events.length - 1; i >= 0; i--) {
+          if (events[i].type === 'assistant/message') {
+            text = extractSessionEventText(events[i] as never) ?? ''
+            if (text.trim() !== '') break
+          }
+        }
+        const judgment = parseJudgeJson(text)
+        if (!judgment) continue
+        if (judgment.requestId !== requestId) continue
+        if (!judgment.isFeedback || judgment.operations.length === 0) return null
+        return await this.applyJudgment(sessionId, judgment.operations)
+      } catch (error) {
+        lastError = String(error)
+        // 会话可能仍在冷恢复中，继续轮询
+      }
+    }
+    this.ctx.logger.warn('memory-cluster: Ysera 判读超时 request=%s（%s）', requestId, lastError || '无响应')
+    return null
+  }
+
+  /** 确定性应用判读操作清单，返回报告。 */
+  private async applyJudgment(sessionId: string, operations: Array<{ id: string; action: OperationKind; reason: string }>): Promise<string | null> {
+    const reports: string[] = []
+    for (const op of operations) {
+      try {
+        const note = await this.store.getById(op.id)
+        if (!note) {
+          this.ctx.logger.warn('memory-cluster: Ysera 判读指向不存在的记忆 %s', op.id)
+          continue
+        }
+        const report = await applyOperation(this.store, note, op.action)
+        if (report) reports.push(report)
+      } catch (error) {
+        this.ctx.logger.warn('memory-cluster: 应用操作失败 %s: %o', op.id, error)
+      }
+    }
+    if (reports.length === 0) return null
+    return `已更新记忆库：\n${reports.map((r) => `- ${r}`).join('\n')}`
   }
 
   /** 获取或创建本会话的常驻 Ysera 子代理（创建后持久化映射 + 挂结果监听）。 */
@@ -163,70 +191,9 @@ export class YseraAgent {
     })
     const childId = String(started.childId)
     this.sessions.set(parent.id, childId)
-    this.setupChildListener(childId)
     await this.persist()
     this.ctx.logger.info('memory-cluster: 已创建常驻 Ysera 子代理 session=%s child=%s', parent.id, childId)
     return childId
-  }
-
-  /** 为子代理挂 turn 结束监听：收集判读结果并 resolve 等待中的工具调用。 */
-  private setupChildListener(childId: string): void {
-    this.ctx.on('agent/turn-stopping', async (payload: { agent: { id: string } }) => {
-      if (payload.agent?.id !== childId) return
-      const req = this.pendingRequests.get(childId)
-      if (!req) return
-      this.pendingRequests.delete(childId)
-      clearTimeout(req.timer)
-      try {
-        const report = await this.collectResult(req)
-        req.resolve(report)
-      } catch (error) {
-        this.ctx.logger.warn('memory-cluster: Ysera 结果收集/应用失败: %o', error)
-        req.resolve(null)
-      } finally {
-        this.inFlight.delete(req.sessionId)
-      }
-    })
-  }
-
-  /** 读子代理会话最后一条 assistant 消息 → 解析判读 → 确定性应用 → 生成报告。 */
-  private async collectResult(req: PendingRequest): Promise<string | null> {
-    const snapshot = await this.ctx.sessionQuery.readSession(req.childId as never)
-    const events = snapshot.events as Array<{ type: string; data?: unknown }>
-    let text = ''
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i].type === 'assistant/message') {
-        text = extractSessionEventText(events[i] as never) ?? ''
-        if (text.trim() !== '') break
-      }
-    }
-    const judgment = parseJudgeJson(text)
-    if (!judgment) {
-      this.ctx.logger.warn('memory-cluster: Ysera 判读响应无法解析 request=%s', req.requestId)
-      return null
-    }
-    if (judgment.requestId !== req.requestId) {
-      this.ctx.logger.warn('memory-cluster: Ysera 判读 request_id 不匹配（期望 %s 实际 %s）', req.requestId, judgment.requestId)
-      return null
-    }
-    if (!judgment.isFeedback || judgment.operations.length === 0) return null
-
-    const reports: string[] = []
-    for (const op of judgment.operations) {
-      try {
-        const note = await this.store.getById(op.id)
-        if (!note) {
-          this.ctx.logger.warn('memory-cluster: Ysera 判读指向不存在的记忆 %s', op.id)
-          continue
-        }
-        const report = await applyOperation(this.store, note, op.action as OperationKind)
-        if (report) reports.push(report)
-      } catch (error) {
-        this.ctx.logger.warn('memory-cluster: 应用操作失败 %s: %o', op.id, error)
-      }
-    }
-    if (reports.length === 0) return null
-    return `已更新记忆库：\n${reports.map((r) => `- ${r}`).join('\n')}`
   }
 
   /** 构建记忆目录文本（candidate/active 规律记忆；standing 不进目录）。 */
