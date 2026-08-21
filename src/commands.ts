@@ -113,6 +113,69 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
       return { kind: 'success', text: lines.join('\n') }
     },
   })
+
+  ctx.commands.register({
+    name: 'memory-retrospective',
+    description: '每日内省：候选分数分布、接近固化线的记忆、近 7 天新增、待复核提醒',
+    handler: async (): Promise<CommandResult> => {
+      if (!store.configured) {
+        return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
+      }
+      const notes = await store.list()
+      const standingCount = (await store.listStanding()).length
+      const today = new Date().toISOString().slice(0, 10)
+      const weekAgoDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)
+
+      const candidates = notes.filter((n) => n.status === 'candidate')
+      const actives = notes.filter((n) => n.status === 'active')
+      const locked = notes.filter((n) => n.status === 'locked')
+      const frozen = candidates.filter((n) => n.frozen)
+      const testing = candidates.filter((n) => !n.frozen)
+
+      const low = testing.filter((n) => n.score <= 3)
+      const mid = testing.filter((n) => n.score >= 4 && n.score <= 6)
+      const high = testing.filter((n) => n.score >= 7)
+      const nearFreeze = [...high].sort((a, b) => b.score - a.score)
+      const recent = [...candidates]
+        .filter((n) => n.created >= weekAgoDate)
+        .sort((a, b) => (a.created < b.created ? 1 : -1))
+
+      const lines = [
+        `记忆库内省（${today}）：`,
+        `规律记忆共 ${notes.length} 条（候选 ${candidates.length} / active ${actives.length} / locked ${locked.length}）+ 规定 ${standingCount} 条`,
+        `候选分数分布：1-3分 ${low.length} 条 ｜ 4-6分 ${mid.length} 条 ｜ 7-9分 ${high.length} 条 ｜ 已冻结 ${frozen.length} 条`,
+        '',
+      ]
+      if (nearFreeze.length > 0) {
+        lines.push(`【接近固化线（≥7 分，达到 10 将进入审阅清单）】${nearFreeze.length} 条：`)
+        for (const note of nearFreeze) {
+          lines.push(`- ${note.id}「${note.title}」（${note.score} 分，${note.source} 源）`)
+        }
+        lines.push('')
+      }
+      if (recent.length > 0) {
+        lines.push(`【近 7 天新增候选】${recent.length} 条：`)
+        for (const note of recent) {
+          lines.push(`- ${note.id}「${note.title}」（${note.score} 分，${note.created}）`)
+        }
+        lines.push('')
+      }
+      if (locked.length > 0) {
+        lines.push(`【待复核】${locked.length} 条 active 分数归零已锁定 → 用 /memory-review 处理（删除或重置）。`)
+        lines.push('')
+      }
+      if (frozen.length > 0) {
+        lines.push(`【待审阅】${frozen.length} 条候选已固化 → 用 /memory-review 处理（转 active 或拒绝）。`)
+        lines.push('')
+      }
+      if (nearFreeze.length === 0 && recent.length === 0 && locked.length === 0 && frozen.length === 0) {
+        lines.push('没有需要关注的项目：无接近固化线的候选、无新增、无待复核。')
+      }
+      lines.push('')
+      lines.push('审阅入口：/memory-review')
+      return { kind: 'success', text: lines.join('\n') }
+    },
+  })
 }
 
 async function countNotes(store: NoteStore): Promise<number> {

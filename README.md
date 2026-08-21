@@ -27,6 +27,7 @@
 | `/memory-recall` | 任务前预检索并注入 `<memory-context>` |
 | `/memory-standing` | 查看 standing 规定层与预算占用 |
 | `/memory-review` | 查看审阅清单（frozen 候选 / locked 记忆）与操作指引 |
+| `/memory-retrospective` | 每日内省：候选分数分布、接近固化线的记忆、近 7 天新增、待复核提醒 |
 
 ## 目录
 
