@@ -20,6 +20,7 @@ import { registerTools } from './tools.js'
 import { registerCommands } from './commands.js'
 import { registerRecall } from './recall.js'
 import { registerEvidence } from './evidence.js'
+import { registerUsage } from './usage.js'
 import { createAgentSessionStore } from './persistent-agent.js'
 import { YseraAgent } from './ysera-agent.js'
 import { MerithraAgent } from './merithra-agent.js'
@@ -39,6 +40,7 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   registerCommands(ctx, store, merged)
   registerRecall(ctx, store, merged)
   registerEvidence(ctx, store, merged, merithraAgent)
+  registerUsage(ctx, store, yseraAgent)
   ctx.logger.info(
     store.configured
       ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`

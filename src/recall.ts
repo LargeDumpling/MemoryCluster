@@ -195,6 +195,7 @@ export function registerRecall(ctx: Context, store: NoteStore, config: Config): 
               body: n.body,
             }))))
             cooldown.set(agentId, { hash, turn: payload.turn })
+            for (const note of notes) void store.logUsage('offered', note.id, agentId)
             if (config.recallTrace) await writeTrace(store, { ...traceBase, injected: true, notes: notes.length })
           }
         }

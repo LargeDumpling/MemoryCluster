@@ -363,6 +363,11 @@ export class NoteStore {
     return updated
   }
 
+  /** 记录检索使用事件（P4：offered=注入 / opened=模型引用 / helpful·unhelpful=有用性判定）。 */
+  async logUsage(usage: 'offered' | 'opened' | 'helpful' | 'unhelpful', id: string, sessionId: string): Promise<void> {
+    await this.logEvent({ type: 'usage', usage, id, session: sessionId })
+  }
+
   /** append-only 事件日志：`_system/events.jsonl`（写入失败静默，不阻塞主流程）。 */
   async logEvent(entry: Record<string, unknown>): Promise<void> {
     if (!this.configured) return

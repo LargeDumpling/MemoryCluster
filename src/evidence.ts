@@ -88,7 +88,14 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
       lastSeqs.set(agentId, recent.lastSeq)
       if (recent.userCount === 0) return // 窗口内没有用户消息，无可提炼内容
 
-      const candidates = await merithraAgent.extractEvidence(payload.agent as unknown as Agent, recent.text)
+      const { candidates, usageObservations } = await merithraAgent.extractEvidence(payload.agent as unknown as Agent, recent.text)
+      // 使用观察：helpful/unhelpful 落 usage 日志（neutral 无信号，跳过）；id 需真实存在
+      for (const obs of usageObservations) {
+        if (obs.verdict === 'neutral') continue
+        const exists = await store.getById(obs.id)
+        if (!exists) continue
+        void store.logUsage(obs.verdict, obs.id, agentId)
+      }
       let created = 0
       for (const candidate of candidates) {
         try {
