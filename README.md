@@ -61,6 +61,8 @@ cd ~/.dsh/profiles/web && pnpm add /home/GitRepository/MemoryCluster
     standingCharBudget: 2000
     standingReinjectEvery: 10
     guardianEnabled: true   # 自动评分与审阅（默认开启）
+    evidenceEnabled: true   # 证据 Worker（Merithra 提炼候选，默认开启）
+    evidenceEveryTurns: 10  # 证据提炼回合间隔
 ```
 
 插件开发与行为约束见 [COMPLIANCE.md](COMPLIANCE.md)。
