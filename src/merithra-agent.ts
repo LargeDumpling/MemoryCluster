@@ -68,7 +68,7 @@ export class MerithraAgent extends PersistentAgent {
       `request_id: ${requestId}`,
       '',
       '对话片段：',
-      contextText.slice(0, 4000),
+      contextText.slice(0, 20000),
       '',
       '请从以上对话中提炼值得写入长期记忆的候选（用户纠正/明确偏好、失败命令或工具结果、可复现环境事实、可复用经验规则；忽略一次性任务状态）。',
       '只输出一个 JSON 对象，不要任何其他文字：',

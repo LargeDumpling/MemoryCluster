@@ -15,8 +15,19 @@ import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
 import type { MerithraAgent } from './merithra-agent.js'
 
-/** 每次提炼的最大消息条数上限（防异常长会话撑爆窗口；prompt 另有 4000 字符截断）。 */
-const WINDOW_MAX_MESSAGES = 40
+/** 每次提炼的最大消息条数上限（实测 p90 ≈255 条事件，取 200 留余量；工具结果仅失败项计入）。 */
+const WINDOW_MAX_MESSAGES = 200
+
+/** 工具结果失败特征（error 字段缺失时按文本兜底判断）。 */
+const TOOL_FAILURE_RE = /error|fail|denied|permission|not found|exception|EACCES|EPERM|ENOENT|exit code [1-9]|command not found|cannot|unable|不存在|失败|拒绝|超时|无法/i
+
+/** 是否值得收录的工具结果：只有带失败信息的才算证据（成功结果由助手消息概括，不进窗口）。 */
+function isFailureToolResult(ev: { data?: unknown }): boolean {
+  const d = (ev.data ?? {}) as { error?: { name?: string; code?: string } }
+  if (d.error && (d.error.name || d.error.code)) return true
+  const text = extractSessionEventText(ev as never) ?? ''
+  return TOOL_FAILURE_RE.test(text)
+}
 
 interface RecentText {
   text: string
@@ -40,6 +51,7 @@ export function extractMessagesSince(events: Array<{ seq?: number; type: string 
     const seq = ev.seq ?? 0
     if (seq > lastSeq) lastSeq = seq
     if (ev.type !== 'user/message' && ev.type !== 'assistant/message' && ev.type !== 'tool/result') continue
+    if (ev.type === 'tool/result' && !isFailureToolResult(ev as { data?: unknown })) continue
     const text = extractSessionEventText(ev as never) ?? ''
     if (text.trim() === '') continue
     candidate.push({ seq, type: ev.type, text: text.trim().slice(0, 500) })
