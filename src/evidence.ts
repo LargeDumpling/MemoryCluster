@@ -15,33 +15,47 @@ import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
 import type { MerithraAgent } from './merithra-agent.js'
 
-/** 每次提炼读取的最大消息条数（user + assistant + tool）。 */
-const WINDOW_MESSAGES = 8
+/** 每次提炼的最大消息条数上限（防异常长会话撑爆窗口；prompt 另有 4000 字符截断）。 */
+const WINDOW_MAX_MESSAGES = 40
 
 interface RecentText {
   text: string
   userCount: number
+  /** 本窗口最后一条消息的 seq（供下次增量窗口记录）。 */
+  lastSeq: number
 }
 
-/** 从会话事件中提取最近若干条 user/assistant/tool 消息文本。 */
-export function extractRecentMessages(events: Array<{ type: string }>, max: number): RecentText {
-  const parts: string[] = []
-  let userCount = 0
-  for (let i = events.length - 1; i >= 0 && parts.length < max; i--) {
-    const ev = events[i]
+function messageLabel(type: string): string {
+  return type === 'user/message' ? '用户' : type === 'assistant/message' ? '助手' : '工具结果'
+}
+
+/**
+ * 提取窗口内消息：自上次检查以来（seq > sinceSeq）的全部消息；首次（无 sinceSeq）取最近 N 条。
+ * 与"每 evidenceEveryTurns 轮检查一次"严格对应——窗口正好覆盖两次检查之间的全部对话。
+ */
+export function extractMessagesSince(events: Array<{ seq?: number; type: string }>, sinceSeq: number | undefined, max: number): RecentText {
+  const candidate: Array<{ seq: number; type: string; text: string }> = []
+  let lastSeq = 0
+  for (const ev of events) {
+    const seq = ev.seq ?? 0
+    if (seq > lastSeq) lastSeq = seq
     if (ev.type !== 'user/message' && ev.type !== 'assistant/message' && ev.type !== 'tool/result') continue
     const text = extractSessionEventText(ev as never) ?? ''
     if (text.trim() === '') continue
-    if (ev.type === 'user/message') userCount += 1
-    const label = ev.type === 'user/message' ? '用户' : ev.type === 'assistant/message' ? '助手' : '工具结果'
-    parts.unshift(`${label}：${text.trim().slice(0, 500)}`)
+    candidate.push({ seq, type: ev.type, text: text.trim().slice(0, 500) })
   }
-  return { text: parts.join('\n---\n'), userCount }
+  let chosen = sinceSeq === undefined ? candidate.slice(-max) : candidate.filter((c) => c.seq > sinceSeq)
+  if (chosen.length > max) chosen = chosen.slice(-max)
+  const parts = chosen.map((c) => `${messageLabel(c.type)}：${c.text}`)
+  const userCount = chosen.filter((c) => c.type === 'user/message').length
+  return { text: parts.join('\n---\n'), userCount, lastSeq }
 }
 
 export function registerEvidence(ctx: Context, store: NoteStore, config: Config, merithraAgent: MerithraAgent): void {
   /** agentId -> 距上次检查的回合计数。 */
   const counters = new Map<string, number>()
+  /** agentId -> 上次检查时的最后事件 seq（增量窗口起点）。 */
+  const lastSeqs = new Map<string, number>()
 
   ctx.on('agent/turn-stopping', async (payload: { agent: { id: string } }) => {
     if (!config.evidenceEnabled || !store.configured) return
@@ -56,9 +70,11 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
 
     try {
       const snapshot = await ctx.sessionQuery.readSession(agentId as never)
-      const events = snapshot.events as Array<{ type: string }>
-      const recent = extractRecentMessages(events, WINDOW_MESSAGES)
-      if (recent.userCount < 1) return // 本轮没有用户消息，无可提炼内容
+      const events = snapshot.events as Array<{ seq?: number; type: string }>
+      // 窗口 = 自上次检查以来的全部消息（首次退化为最近 WINDOW_MAX_MESSAGES 条）
+      const recent = extractMessagesSince(events, lastSeqs.get(agentId), WINDOW_MAX_MESSAGES)
+      lastSeqs.set(agentId, recent.lastSeq)
+      if (recent.userCount === 0) return // 窗口内没有用户消息，无可提炼内容
 
       const candidates = await merithraAgent.extractEvidence(payload.agent as unknown as Agent, recent.text)
       let created = 0
