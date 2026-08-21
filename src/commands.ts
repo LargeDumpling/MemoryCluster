@@ -117,15 +117,14 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
 
   ctx.commands.register({
     name: 'memory-retrospective',
-    description: '每日内省：逐条以交互多选题呈现待处理记忆，勾选即审批',
-    handler: async (invocation: CommandInvocation): Promise<CommandResult> => {
+    description: '每日内省：列出待处理记忆（候选/锁定/近固化/新增），回复「开始审批」可逐条处理',
+    handler: async (): Promise<CommandResult> => {
       if (!store.configured) {
         return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
       }
       const notes = await store.list()
       const weekAgoDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)
 
-      // 待处理项：冻结候选 / 锁定记忆 / 接近固化线（≥7 分）/ 近 7 天新增
       const frozen = notes.filter((n) => n.status === 'candidate' && n.frozen)
       const locked = notes.filter((n) => n.status === 'locked')
       const nearFreeze = notes
@@ -135,88 +134,25 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
         .filter((n) => n.status === 'candidate' && !n.frozen && n.created >= weekAgoDate)
         .sort((a, b) => (a.created < b.created ? 1 : -1))
 
-      const items: Array<{ id: string; title: string; kind: 'frozen' | 'locked' | 'nearFreeze' | 'recent' }> = [
-        ...frozen.map((n) => ({ id: n.id, title: n.title, kind: 'frozen' as const })),
-        ...locked.map((n) => ({ id: n.id, title: n.title, kind: 'locked' as const })),
-        ...nearFreeze.map((n) => ({ id: n.id, title: n.title, kind: 'nearFreeze' as const })),
-        ...recent.map((n) => ({ id: n.id, title: n.title, kind: 'recent' as const })),
-      ]
+      const groups: Array<[string, typeof frozen]> = []
+      if (frozen.length > 0) groups.push(['待审阅·已固化', frozen])
+      if (locked.length > 0) groups.push(['待复核·已锁定', locked])
+      if (nearFreeze.length > 0) groups.push(['接近固化线', nearFreeze])
+      if (recent.length > 0) groups.push(['近 7 天新增', recent])
 
-      if (items.length === 0) {
+      if (groups.length === 0) {
         return { kind: 'success', text: '记忆库内省：没有待处理项。' }
       }
-
-      const MAX_QUESTIONS = 10
-      const shown = items.slice(0, MAX_QUESTIONS)
-      const questions = shown.map((item, index) => {
-        const header = { frozen: '待审阅·已固化', locked: '待复核·已锁定', nearFreeze: '接近固化线', recent: '近 7 天新增' }[item.kind]
-        const options = item.kind === 'locked'
-          ? [
-              { label: '删除', description: '从记忆库中移除该记忆' },
-              { label: '重置', description: '分数重置回 20，再观察一轮' },
-              { label: '忽略', description: '本次不做处理' },
-            ]
-          : [
-              { label: '转 active', description: '采纳该记忆（分数重置为 20）' },
-              { label: '拒绝', description: '标记 rejected，不再召回（保留记录）' },
-              { label: '忽略', description: '本次不做处理' },
-            ]
-        return {
-          id: item.id,
-          header: `${header} ${index + 1}/${shown.length}`,
-          question: `${item.title}`,
-          detail: `记忆 id：${item.id}。请选择处理方式。`,
-          options,
-        }
-      })
-
-      try {
-        // 交互服务从调用方 agent 的作用域链解析（UI provider 挂在 web-app 作用域），
-        // 且该 provider 要求传入确切的调用 agent（按 agent 会话路由问题）。
-        const uq = invocation.agent.ctx.userQuestions
-        const answer = await uq.ask({
-          questions,
-          agent: invocation.agent,
-          signal: invocation.signal,
-        })
-        const applied: string[] = []
-        for (const item of shown) {
-          const found = answer.answers.find((a) => a.id === item.id)
-          const selected = found?.selected?.[0] ?? '忽略'
-          try {
-            const note = await store.getById(item.id)
-            if (!note) continue
-            if (selected === '转 active' && (item.kind === 'frozen' || item.kind === 'nearFreeze' || item.kind === 'recent')) {
-              const updated = await store.promoteToActive(item.id)
-              applied.push(`「${item.title}」→ 已转 active（分数 ${updated.score}）`)
-            } else if (selected === '拒绝' && (item.kind === 'frozen' || item.kind === 'nearFreeze' || item.kind === 'recent')) {
-              await store.rejectCandidate(item.id)
-              applied.push(`「${item.title}」→ 已拒绝`)
-            } else if (selected === '删除' && item.kind === 'locked') {
-              await store.deleteLocked(item.id)
-              applied.push(`「${item.title}」→ 已删除`)
-            } else if (selected === '重置' && item.kind === 'locked') {
-              const updated = await store.resetLocked(item.id)
-              applied.push(`「${item.title}」→ 已重置回 active（分数 ${updated.score}）`)
-            }
-          } catch (error) {
-            ctx.logger.warn('memory-cluster: 内省处理失败 %s: %o', item.id, error)
-          }
-        }
-        const tail = items.length > MAX_QUESTIONS ? `（另有 ${items.length - MAX_QUESTIONS} 项未展示，可再次运行）` : ''
-        return applied.length > 0
-          ? { kind: 'success', text: `内省已处理 ${applied.length} 项：\n${applied.join('\n')}${tail}` }
-          : { kind: 'success', text: `内省完成，未应用任何更改${tail}` }
-      } catch (error) {
-        // 交互不可用（无 UI provider）时降级为纯文本清单
-        const lines = ['记忆库内省：', '']
-        for (const item of shown) {
-          lines.push(`- ${item.id}「${item.title}」(${item.kind})`)
+      const lines = ['记忆库内省：', '']
+      for (const [label, items] of groups) {
+        lines.push(`【${label}】${items.length} 条`)
+        for (const n of items) {
+          lines.push(`- ${n.id}「${n.title}」(${n.score} 分)`)
         }
         lines.push('')
-        lines.push('（当前环境不支持交互式审批，请用 /memory-review 查看并回复决定）')
-        return { kind: 'success', text: lines.join('\n') }
       }
+      lines.push('回复「开始审批」可逐条以多选题处理。')
+      return { kind: 'success', text: lines.join('\n') }
     },
   })
 }

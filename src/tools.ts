@@ -250,4 +250,66 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
       return report
     },
   }))
+
+  ctx.tools.register(defineTool({
+    name: 'memory_list',
+    description:
+      '枚举记忆库中的规律记忆（只读）。用于查看待处理项（冻结候选、锁定记忆、接近固化线的候选、新增候选）'
+      + '或浏览库内概况。可按状态/分数区间过滤。',
+    parameters: {
+      status: { type: 'string', enum: ['candidate', 'active', 'locked', 'superseded', 'archived', 'rejected'], description: '按状态过滤（可选）' },
+      frozen: { type: 'boolean', description: '是否只列已冻结的候选（可选）' },
+      minScore: { type: 'integer', description: '分数下限（可选）' },
+      createdAfter: { type: 'string', description: '只列创建日期 >= 该值（YYYY-MM-DD）的候选（可选）' },
+      limit: { type: 'integer', description: '返回条数上限（默认 50，最大 100）' },
+    },
+    output: {
+      schema: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string', required: true },
+            title: { type: 'string', required: true },
+            status: { type: 'string', required: true },
+            score: { type: 'number', required: true },
+            frozen: { type: 'boolean', required: true },
+            source: { type: 'string', required: true },
+            created: { type: 'string', required: true },
+          },
+        },
+      },
+      render(_args, value: unknown): Array<{ type: 'text'; text: string }> {
+        const notes = value as Array<{ id: string; title: string; status: string; score: number; frozen: boolean; source: string; created: string }>
+        if (notes.length === 0) return [{ type: 'text', text: '没有匹配的记忆。' }]
+        const lines = notes.map((n) => `${n.id} | ${n.status}${n.frozen ? '(冻结)' : ''} | ${n.score}分 | ${n.source} | ${n.created} | ${n.title}`)
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
+    },
+    async execute(args) {
+      const { status, frozen, minScore, createdAfter, limit } = args as {
+        status?: string
+        frozen?: boolean
+        minScore?: number
+        createdAfter?: string
+        limit?: number
+      }
+      if (!store.configured) {
+        throw new Error('记忆库未配置：请在插件配置中设置 memoryVaultPath（Obsidian Vault 绝对路径）。')
+      }
+      const notes = await store.list()
+      return notes
+        .filter((n) => {
+          if (status && n.status !== status) return false
+          if (frozen !== undefined && n.frozen !== frozen) return false
+          if (minScore !== undefined && n.score < minScore) return false
+          if (createdAfter && n.created < createdAfter) return false
+          return true
+        })
+        .sort((a, b) => (a.status === b.status ? b.score - a.score : a.status < b.status ? -1 : 1))
+        .slice(0, Math.min(limit ?? 50, 100))
+        .map((n) => ({ id: n.id, title: n.title, status: n.status, score: n.score, frozen: n.frozen, source: n.source, created: n.created }))
+    },
+  }))
 }
