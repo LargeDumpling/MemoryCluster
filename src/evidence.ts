@@ -18,14 +18,26 @@ import type { MerithraAgent } from './merithra-agent.js'
 /** 每次提炼的最大消息条数上限（实测 p90 ≈255 条事件，取 200 留余量；工具结果仅失败项计入）。 */
 const WINDOW_MAX_MESSAGES = 200
 
+/** 我们自己的注入块标记：窗口绝不收插件注入的内容（防自产自销/重复提炼）。 */
+const PLUGIN_MARKERS = ['<memory-context>', '<standing-instructions>', '<guardian-report>']
+
+/** 只提取内容块中的纯文本（跳过 tool-call 参数、reasoning 等噪音）。 */
+function textOnly(content: unknown): string {
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((c) => c && typeof c === 'object' && (c as { type?: string }).type === 'text')
+    .map((c) => (c as { text?: string }).text ?? '')
+    .join('')
+}
+
 /** 工具结果失败特征（error 字段缺失时按文本兜底判断）。 */
 const TOOL_FAILURE_RE = /error|fail|denied|permission|not found|exception|EACCES|EPERM|ENOENT|exit code [1-9]|command not found|cannot|unable|不存在|失败|拒绝|超时|无法/i
 
 /** 是否值得收录的工具结果：只有带失败信息的才算证据（成功结果由助手消息概括，不进窗口）。 */
 function isFailureToolResult(ev: { data?: unknown }): boolean {
-  const d = (ev.data ?? {}) as { error?: { name?: string; code?: string } }
+  const d = (ev.data ?? {}) as { error?: { name?: string; code?: string }; message?: { content?: unknown } }
   if (d.error && (d.error.name || d.error.code)) return true
-  const text = extractSessionEventText(ev as never) ?? ''
+  const text = textOnly(d.message?.content)
   return TOOL_FAILURE_RE.test(text)
 }
 
@@ -52,9 +64,14 @@ export function extractMessagesSince(events: Array<{ seq?: number; type: string 
     if (seq > lastSeq) lastSeq = seq
     if (ev.type !== 'user/message' && ev.type !== 'assistant/message' && ev.type !== 'tool/result') continue
     if (ev.type === 'tool/result' && !isFailureToolResult(ev as { data?: unknown })) continue
-    const text = extractSessionEventText(ev as never) ?? ''
-    if (text.trim() === '') continue
-    candidate.push({ seq, type: ev.type, text: text.trim().slice(0, 500) })
+    // 只取内容块里的纯文本（跳过 tool-call 参数等噪音）
+    const d = (ev as { data?: { content?: unknown; message?: { content?: unknown } } }).data ?? {}
+    const content = ev.type === 'user/message' ? d.content : d.message?.content
+    const raw = textOnly(content)
+    if (raw.trim() === '') continue
+    // 问题 A：跳过插件注入块（<memory-context> 等），防自产自销
+    if (PLUGIN_MARKERS.some((m) => raw.includes(m))) continue
+    candidate.push({ seq, type: ev.type, text: raw.trim().slice(0, 500) })
   }
   let chosen = sinceSeq === undefined ? candidate.slice(-max) : candidate.filter((c) => c.seq > sinceSeq)
   if (chosen.length > max) chosen = chosen.slice(-max)
