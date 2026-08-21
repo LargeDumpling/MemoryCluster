@@ -28,10 +28,6 @@ export interface Config {
   standingReinjectEvery: number
   /** 记忆守护者（L1）开关：识别显式反馈并自动加减分/处理审阅决定。 */
   guardianEnabled: boolean
-  /** L2 证据 Worker 开关：每 N 轮把对话片段交 Ysera 提炼候选记忆。 */
-  evidenceEnabled: boolean
-  /** 证据提炼的回合间隔（每多少轮检查一次）。 */
-  evidenceEveryTurns: number
 }
 
 export const Config = z.object({
@@ -45,8 +41,6 @@ export const Config = z.object({
   standingCharBudget: z.number().default(2000).description('standing 注入总字符预算'),
   standingReinjectEvery: z.number().default(10).description('standing 兜底重注入间隔（轮数）'),
   guardianEnabled: z.boolean().default(true).description('记忆守护者：预筛反馈并委托常驻子代理判读，自动加减分与审阅决定处理（默认开启）'),
-  evidenceEnabled: z.boolean().default(true).description('证据 Worker：每 N 轮把对话片段交 Ysera 提炼候选记忆（默认开启）'),
-  evidenceEveryTurns: z.number().default(10).description('证据提炼回合间隔（每多少轮检查一次）'),
 })
 
 export const DEFAULT_CONFIG: Config = {
@@ -60,6 +54,4 @@ export const DEFAULT_CONFIG: Config = {
   standingCharBudget: 2000,
   standingReinjectEvery: 10,
   guardianEnabled: true,
-  evidenceEnabled: true,
-  evidenceEveryTurns: 10,
 }

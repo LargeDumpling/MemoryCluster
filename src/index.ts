@@ -19,7 +19,6 @@ import { NoteStore } from './store.js'
 import { registerTools } from './tools.js'
 import { registerCommands } from './commands.js'
 import { registerRecall } from './recall.js'
-import { registerEvidence } from './evidence.js'
 import { YseraAgent } from './ysera-agent.js'
 
 export const name = 'memory-cluster'
@@ -33,7 +32,6 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
   registerTools(ctx, store, merged.recallLimit, yseraAgent)
   registerCommands(ctx, store, merged)
   registerRecall(ctx, store, merged)
-  registerEvidence(ctx, store, merged, yseraAgent)
   ctx.logger.info(
     store.configured
       ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`
