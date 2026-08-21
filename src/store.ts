@@ -293,11 +293,11 @@ export class NoteStore {
     return { note: updated ?? { ...note, score: nextScore }, transition }
   }
 
-  /** 审阅决定：frozen 候选 → 转 active（分数重置为 20）。 */
+  /** 审阅决定：候选 → 转 active（分数重置为 20）。任意候选均可直接采纳。 */
   async promoteToActive(id: string): Promise<MemoryNote> {
     const note = await this.getById(id)
     if (!note) throw new Error(`记忆不存在：${id}`)
-    if (note.status !== 'candidate' || !note.frozen) throw new Error(`记忆 ${id} 不在 frozen 待审状态`)
+    if (note.status !== 'candidate') throw new Error(`记忆 ${id} 不是候选状态，不可转 active`)
     const file = join(this.memoryDir, note.file)
     const now = new Date().toISOString()
     const source = await readFile(file, 'utf8')
@@ -314,11 +314,11 @@ export class NoteStore {
     return updated
   }
 
-  /** 审阅决定：frozen 候选 → 拒绝（转 rejected，保留记录，永不召回）。 */
+  /** 审阅决定：候选 → 拒绝（转 rejected，保留记录，永不召回）。任意候选均可拒绝。 */
   async rejectCandidate(id: string): Promise<MemoryNote> {
     const note = await this.getById(id)
     if (!note) throw new Error(`记忆不存在：${id}`)
-    if (note.status !== 'candidate' || !note.frozen) throw new Error(`记忆 ${id} 不在 frozen 待审状态`)
+    if (note.status !== 'candidate') throw new Error(`记忆 ${id} 不是候选状态，不可拒绝`)
     const file = join(this.memoryDir, note.file)
     const now = new Date().toISOString()
     const source = await readFile(file, 'utf8')

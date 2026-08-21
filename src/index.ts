@@ -22,7 +22,7 @@ import { registerRecall } from './recall.js'
 import { YseraAgent } from './ysera-agent.js'
 
 export const name = 'memory-cluster'
-export const inject = ['tools', 'commands', 'subagents', 'sessionQuery']
+export const inject = ['tools', 'commands', 'subagents', 'sessionQuery', 'userQuestions']
 
 export function apply(ctx: Context, config?: Partial<Config>): void {
   const merged: Config = { ...DEFAULT_CONFIG, ...config }

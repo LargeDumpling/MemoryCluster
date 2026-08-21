@@ -2,11 +2,12 @@
  * MemoryCluster 命令：
  * - /memory-recall：任务前预检索（规律记忆，注入 <memory-context>）；
  * - /memory-standing：查看 standing 规定层内容与预算占用；
- * - /memory-review：召唤记忆守护者 Ysera——列出审阅清单（frozen 候选 / locked 候选），
- *   用户回复审阅决定（如「mem-xxx 转 active」「mem-xxx 拒绝」「mem-xxx 删除」「mem-xxx 重置」），
- *   Ysera 在 pre-step 钩子中处理并回报告。
+ * - /memory-review：列出审阅清单（frozen 候选 / locked 候选），用户回复决定由记忆守护者处理；
+ * - /memory-retrospective：每日内省——逐条以交互多选题呈现待处理项，用户直接勾选审批。
  */
 import type { Context } from '@deepseek-ai/cordis'
+// 副作用类型导入：加载 dsh-user-questions 的 Context 增强（ctx.userQuestions）
+import type {} from '@deepseek-ai/dsh-user-questions'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Config } from './config.js'
@@ -116,64 +117,99 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
 
   ctx.commands.register({
     name: 'memory-retrospective',
-    description: '每日内省：候选分数分布、接近固化线的记忆、近 7 天新增、待复核提醒',
+    description: '每日内省：逐条以交互多选题呈现待处理记忆，勾选即审批',
     handler: async (): Promise<CommandResult> => {
       if (!store.configured) {
         return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
       }
       const notes = await store.list()
-      const standingCount = (await store.listStanding()).length
-      const today = new Date().toISOString().slice(0, 10)
       const weekAgoDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)
 
-      const candidates = notes.filter((n) => n.status === 'candidate')
-      const actives = notes.filter((n) => n.status === 'active')
+      // 待处理项：冻结候选 / 锁定记忆 / 接近固化线（≥7 分）/ 近 7 天新增
+      const frozen = notes.filter((n) => n.status === 'candidate' && n.frozen)
       const locked = notes.filter((n) => n.status === 'locked')
-      const frozen = candidates.filter((n) => n.frozen)
-      const testing = candidates.filter((n) => !n.frozen)
-
-      const low = testing.filter((n) => n.score <= 3)
-      const mid = testing.filter((n) => n.score >= 4 && n.score <= 6)
-      const high = testing.filter((n) => n.score >= 7)
-      const nearFreeze = [...high].sort((a, b) => b.score - a.score)
-      const recent = [...candidates]
-        .filter((n) => n.created >= weekAgoDate)
+      const nearFreeze = notes
+        .filter((n) => n.status === 'candidate' && !n.frozen && n.score >= 7)
+        .sort((a, b) => b.score - a.score)
+      const recent = notes
+        .filter((n) => n.status === 'candidate' && !n.frozen && n.created >= weekAgoDate)
         .sort((a, b) => (a.created < b.created ? 1 : -1))
 
-      const lines = [
-        `记忆库内省（${today}）：`,
-        `规律记忆共 ${notes.length} 条（候选 ${candidates.length} / active ${actives.length} / locked ${locked.length}）+ 规定 ${standingCount} 条`,
-        `候选分数分布：1-3分 ${low.length} 条 ｜ 4-6分 ${mid.length} 条 ｜ 7-9分 ${high.length} 条 ｜ 已冻结 ${frozen.length} 条`,
-        '',
+      const items: Array<{ id: string; title: string; kind: 'frozen' | 'locked' | 'nearFreeze' | 'recent' }> = [
+        ...frozen.map((n) => ({ id: n.id, title: n.title, kind: 'frozen' as const })),
+        ...locked.map((n) => ({ id: n.id, title: n.title, kind: 'locked' as const })),
+        ...nearFreeze.map((n) => ({ id: n.id, title: n.title, kind: 'nearFreeze' as const })),
+        ...recent.map((n) => ({ id: n.id, title: n.title, kind: 'recent' as const })),
       ]
-      if (nearFreeze.length > 0) {
-        lines.push(`【接近固化线（≥7 分，达到 10 将进入审阅清单）】${nearFreeze.length} 条：`)
-        for (const note of nearFreeze) {
-          lines.push(`- ${note.id}「${note.title}」（${note.score} 分，${note.source} 源）`)
+
+      if (items.length === 0) {
+        return { kind: 'success', text: '记忆库内省：没有待处理项。' }
+      }
+
+      const MAX_QUESTIONS = 10
+      const shown = items.slice(0, MAX_QUESTIONS)
+      const questions = shown.map((item, index) => {
+        const header = { frozen: '待审阅·已固化', locked: '待复核·已锁定', nearFreeze: '接近固化线', recent: '近 7 天新增' }[item.kind]
+        const options = item.kind === 'locked'
+          ? [
+              { label: '删除', description: '从记忆库中移除该记忆' },
+              { label: '重置', description: '分数重置回 20，再观察一轮' },
+              { label: '忽略', description: '本次不做处理' },
+            ]
+          : [
+              { label: '转 active', description: '采纳该记忆（分数重置为 20）' },
+              { label: '拒绝', description: '标记 rejected，不再召回（保留记录）' },
+              { label: '忽略', description: '本次不做处理' },
+            ]
+        return {
+          id: item.id,
+          header: `${header} ${index + 1}/${shown.length}`,
+          question: `${item.title}`,
+          detail: `记忆 id：${item.id}。请选择处理方式。`,
+          options,
+        }
+      })
+
+      try {
+        const answer = await ctx.userQuestions.ask({ questions })
+        const applied: string[] = []
+        for (const item of shown) {
+          const found = answer.answers.find((a) => a.id === item.id)
+          const selected = found?.selected?.[0] ?? '忽略'
+          try {
+            const note = await store.getById(item.id)
+            if (!note) continue
+            if (selected === '转 active' && (item.kind === 'frozen' || item.kind === 'nearFreeze' || item.kind === 'recent')) {
+              const updated = await store.promoteToActive(item.id)
+              applied.push(`「${item.title}」→ 已转 active（分数 ${updated.score}）`)
+            } else if (selected === '拒绝' && (item.kind === 'frozen' || item.kind === 'nearFreeze' || item.kind === 'recent')) {
+              await store.rejectCandidate(item.id)
+              applied.push(`「${item.title}」→ 已拒绝`)
+            } else if (selected === '删除' && item.kind === 'locked') {
+              await store.deleteLocked(item.id)
+              applied.push(`「${item.title}」→ 已删除`)
+            } else if (selected === '重置' && item.kind === 'locked') {
+              const updated = await store.resetLocked(item.id)
+              applied.push(`「${item.title}」→ 已重置回 active（分数 ${updated.score}）`)
+            }
+          } catch (error) {
+            ctx.logger.warn('memory-cluster: 内省处理失败 %s: %o', item.id, error)
+          }
+        }
+        const tail = items.length > MAX_QUESTIONS ? `（另有 ${items.length - MAX_QUESTIONS} 项未展示，可再次运行）` : ''
+        return applied.length > 0
+          ? { kind: 'success', text: `内省已处理 ${applied.length} 项：\n${applied.join('\n')}${tail}` }
+          : { kind: 'success', text: `内省完成，未应用任何更改${tail}` }
+      } catch (error) {
+        // 交互不可用（无 UI provider）时降级为纯文本清单
+        const lines = ['记忆库内省：', '']
+        for (const item of shown) {
+          lines.push(`- ${item.id}「${item.title}」(${item.kind})`)
         }
         lines.push('')
+        lines.push('（当前环境不支持交互式审批，请用 /memory-review 查看并回复决定）')
+        return { kind: 'success', text: lines.join('\n') }
       }
-      if (recent.length > 0) {
-        lines.push(`【近 7 天新增候选】${recent.length} 条：`)
-        for (const note of recent) {
-          lines.push(`- ${note.id}「${note.title}」（${note.score} 分，${note.created}）`)
-        }
-        lines.push('')
-      }
-      if (locked.length > 0) {
-        lines.push(`【待复核】${locked.length} 条 active 分数归零已锁定 → 用 /memory-review 处理（删除或重置）。`)
-        lines.push('')
-      }
-      if (frozen.length > 0) {
-        lines.push(`【待审阅】${frozen.length} 条候选已固化 → 用 /memory-review 处理（转 active 或拒绝）。`)
-        lines.push('')
-      }
-      if (nearFreeze.length === 0 && recent.length === 0 && locked.length === 0 && frozen.length === 0) {
-        lines.push('没有需要关注的项目：无接近固化线的候选、无新增、无待复核。')
-      }
-      lines.push('')
-      lines.push('审阅入口：/memory-review')
-      return { kind: 'success', text: lines.join('\n') }
     },
   })
 }
