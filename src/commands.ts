@@ -118,7 +118,7 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
   ctx.commands.register({
     name: 'memory-retrospective',
     description: '每日内省：逐条以交互多选题呈现待处理记忆，勾选即审批',
-    handler: async (): Promise<CommandResult> => {
+    handler: async (invocation: CommandInvocation): Promise<CommandResult> => {
       if (!store.configured) {
         return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
       }
@@ -171,7 +171,14 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
       })
 
       try {
-        const answer = await ctx.userQuestions.ask({ questions })
+        // 交互服务从调用方 agent 的作用域链解析（UI provider 挂在 web-app 作用域），
+        // 且该 provider 要求传入确切的调用 agent（按 agent 会话路由问题）。
+        const uq = invocation.agent.ctx.userQuestions
+        const answer = await uq.ask({
+          questions,
+          agent: invocation.agent,
+          signal: invocation.signal,
+        })
         const applied: string[] = []
         for (const item of shown) {
           const found = answer.answers.find((a) => a.id === item.id)
