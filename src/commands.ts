@@ -117,41 +117,43 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
 
   ctx.commands.register({
     name: 'memory-retrospective',
-    description: '每日内省：列出待处理记忆（候选/锁定/近固化/新增），回复「开始审批」可逐条处理',
+    description: '每日内省：待审阅（冻结候选）/待复核（锁定记忆）+ 接近固化线提示；回复「开始审批」逐条处理',
     handler: async (): Promise<CommandResult> => {
       if (!store.configured) {
         return { kind: 'error', text: '记忆库未配置：请先设置 memoryVaultPath。' }
       }
       const notes = await store.list()
-      const weekAgoDate = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10)
 
       const frozen = notes.filter((n) => n.status === 'candidate' && n.frozen)
       const locked = notes.filter((n) => n.status === 'locked')
       const nearFreeze = notes
         .filter((n) => n.status === 'candidate' && !n.frozen && n.score >= 7)
         .sort((a, b) => b.score - a.score)
-      const recent = notes
-        .filter((n) => n.status === 'candidate' && !n.frozen && n.created >= weekAgoDate)
-        .sort((a, b) => (a.created < b.created ? 1 : -1))
 
-      const groups: Array<[string, typeof frozen]> = []
-      if (frozen.length > 0) groups.push(['待审阅·已固化', frozen])
-      if (locked.length > 0) groups.push(['待复核·已锁定', locked])
-      if (nearFreeze.length > 0) groups.push(['接近固化线', nearFreeze])
-      if (recent.length > 0) groups.push(['近 7 天新增', recent])
-
-      if (groups.length === 0) {
-        return { kind: 'success', text: '记忆库内省：没有待处理项。' }
+      if (frozen.length === 0 && locked.length === 0 && nearFreeze.length === 0) {
+        return { kind: 'success', text: '记忆库内省：没有需要关注的项目。' }
       }
       const lines = ['记忆库内省：', '']
-      for (const [label, items] of groups) {
-        lines.push(`【${label}】${items.length} 条`)
-        for (const n of items) {
-          lines.push(`- ${n.id}「${n.title}」(${n.score} 分)`)
-        }
+      if (frozen.length > 0) {
+        lines.push(`【待审阅·已固化】${frozen.length} 条（分数 10，等转 active 或拒绝）`)
+        for (const n of frozen) lines.push(`- ${n.id}「${n.title}」`)
         lines.push('')
       }
-      lines.push('回复「开始审批」可逐条以多选题处理。')
+      if (locked.length > 0) {
+        lines.push(`【待复核·已锁定】${locked.length} 条（active 分数归零，等删除或重置）`)
+        for (const n of locked) lines.push(`- ${n.id}「${n.title}」`)
+        lines.push('')
+      }
+      if (nearFreeze.length > 0) {
+        lines.push(`【接近固化线·仅提示】${nearFreeze.length} 条（≥7 分，达到 10 将进入审阅名单）`)
+        for (const n of nearFreeze) lines.push(`- ${n.id}「${n.title}」(${n.score} 分)`)
+        lines.push('')
+      }
+      if (frozen.length + locked.length > 0) {
+        lines.push('回复「开始审批」可逐条以多选题处理待审阅/待复核项。')
+      } else {
+        lines.push('当前没有待审阅/待复核项，只有接近固化线的提示。')
+      }
       return { kind: 'success', text: lines.join('\n') }
     },
   })
