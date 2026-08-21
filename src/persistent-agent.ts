@@ -132,6 +132,8 @@ export abstract class PersistentAgent {
   /** 长生命周期取消信号（不主动中止，仅满足 API 签名）。 */
   protected readonly signal = new AbortController().signal
   private initialized = false
+  /** init 完成的 promise（ensureChild 必须等映射加载完再判断/创建，防重复创建）。 */
+  private initPromise: Promise<void> | null = null
 
   protected constructor(
     protected readonly ctx: Context,
@@ -141,14 +143,18 @@ export abstract class PersistentAgent {
     protected readonly shared: AgentSessionStore,
   ) {}
 
-  /** 加载本角色映射（进程重启冷恢复）。 */
+  /** 加载本角色映射（进程重启冷恢复）。幂等，可被 ensureChild 安全 await。 */
   async init(): Promise<void> {
-    if (this.initialized) return
-    this.initialized = true
-    await this.shared.load()
-    for (const [sessionId, childId] of this.shared.entriesFor(this.options.name)) {
-      this.childIds.set(sessionId, childId)
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        await this.shared.load()
+        for (const [sessionId, childId] of this.shared.entriesFor(this.options.name)) {
+          this.childIds.set(sessionId, childId)
+        }
+        this.initialized = true
+      })()
     }
+    return this.initPromise
   }
 
   /** 该 agent 是否任意角色的子代理。 */
@@ -156,8 +162,9 @@ export abstract class PersistentAgent {
     return this.shared.isAnyChild(agentId)
   }
 
-  /** 获取或创建本会话的本角色子代理。 */
+  /** 获取或创建本会话的本角色子代理（先等映射加载，防重复创建）。 */
   protected async ensureChild(parent: Agent): Promise<string> {
+    await this.init()
     const existing = this.childIds.get(parent.id)
     if (existing) return existing
 
