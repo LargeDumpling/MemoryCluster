@@ -19,7 +19,10 @@ import { NoteStore } from './store.js'
 import { registerTools } from './tools.js'
 import { registerCommands } from './commands.js'
 import { registerRecall } from './recall.js'
+import { registerEvidence } from './evidence.js'
+import { createAgentSessionStore } from './persistent-agent.js'
 import { YseraAgent } from './ysera-agent.js'
+import { MerithraAgent } from './merithra-agent.js'
 
 export const name = 'memory-cluster'
 export const inject = ['tools', 'commands', 'subagents', 'sessionQuery', 'userQuestions']
@@ -27,11 +30,15 @@ export const inject = ['tools', 'commands', 'subagents', 'sessionQuery', 'userQu
 export function apply(ctx: Context, config?: Partial<Config>): void {
   const merged: Config = { ...DEFAULT_CONFIG, ...config }
   const store = new NoteStore(merged.memoryVaultPath)
-  const yseraAgent = new YseraAgent(ctx, store, merged)
+  const shared = createAgentSessionStore(store)
+  const yseraAgent = new YseraAgent(ctx, store, merged, shared)
+  const merithraAgent = new MerithraAgent(ctx, store, merged, shared)
   void yseraAgent.init()
+  void merithraAgent.init()
   registerTools(ctx, store, merged.recallLimit, yseraAgent)
   registerCommands(ctx, store, merged)
   registerRecall(ctx, store, merged)
+  registerEvidence(ctx, store, merged, merithraAgent)
   ctx.logger.info(
     store.configured
       ? `MemoryCluster 已加载，记忆库：${store.memoryDir}（autoRecall=${merged.autoRecall} standing=${merged.standingEnabled} guardian=${merged.guardianEnabled}）`
@@ -42,5 +49,6 @@ export function apply(ctx: Context, config?: Partial<Config>): void {
 export { Config }
 export { NoteStore }
 export { YseraAgent }
+export { MerithraAgent }
 export { parseJudgeJson, applyOperation, type OperationKind } from './ysera.js'
 export type { MemoryNote } from './note.js'
