@@ -58,7 +58,7 @@ cd ~/.dsh/profiles/web && pnpm add /home/GitRepository/MemoryCluster
     autoRecall: true        # P1 自动预检索
     standingEnabled: true   # standing 规定层（默认开启）
     standingMaxNotes: 20
-    standingCharBudget: 2000
+    standingCharBudget: 10000
     standingReinjectEvery: 10
     guardianEnabled: true   # 自动评分与审阅（默认开启）
     evidenceEnabled: true   # 证据 Worker（Merithra 提炼候选，默认开启）
