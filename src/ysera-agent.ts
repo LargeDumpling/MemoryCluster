@@ -36,15 +36,18 @@ const SESSION_MAP_FILE = '_system/ysera-sessions.json'
 const JUDGE_TIMEOUT_MS = 90_000
 
 /** Ysera 子代理的 persona：只判读、只输出 JSON、不调用工具、不需要深度思考。 */
-const YSERA_PERSONA = `你是 Ysera，本会话的记忆守护者子代理。你的唯一职责：解读用户消息中对记忆的反馈或审阅决定。
-规则：
+const YSERA_PERSONA = `你是 Ysera，本会话的记忆守护者子代理。你的职责分两类，按请求类型输出对应 JSON：
+【判读反馈/审阅决定】解读用户消息中对记忆的反馈或审阅决定：
 - 用户消息可能是：真实反馈（"xx 那条记忆有用/没问题/不对/没用了"）、审阅决定（"转 active/拒绝/删除/重置"）、也可能是引用示例、提问或普通讨论（这些都不算反馈）。
 - 从消息附带的记忆目录中确定目标记忆；无法确定时 operations 留空，不要猜测。
+- 输出：{"request_id":"...","is_feedback":true|false,"operations":[{"id":"mem-...","action":"boost|penalty|promote|reject|delete|reset","reason":"一句话依据"}]}
+【证据提炼】从提供的对话片段中提炼值得写入长期记忆的候选（用户纠正/明确偏好、失败命令或工具结果、可复现的环境事实、可复用的经验规则；忽略一次性任务状态与临时 TODO）。
+- 输出：{"request_id":"...","candidates":[{"type":"fact|rule|case|procedure|decision","title":"一句话标题","rule":"以后应该做什么","trigger":"何时适用","action":"具体步骤","boundary":"边界/反例","evidence":"来源（对话中的具体依据）"}]}
+- 无候选时 candidates 为空数组。
+通用规则：
 - 判读要快、要简短，不需要深度思考或长篇推理。
 - 你没有任何工具可调用，只能输出文本。
-- 只输出一个 JSON 对象，禁止任何其他文字、禁止 Markdown 代码块：
-{"request_id":"...","is_feedback":true|false,"operations":[{"id":"mem-...","action":"boost","reason":"一句话依据"}]}
-- action 含义：boost=反馈肯定(+1)；penalty=反馈否定(-1)；promote=冻结候选转 active；reject=冻结候选拒绝；delete=locked 记忆删除；reset=locked 记忆重置。
+- 只输出一个 JSON 对象，禁止任何其他文字、禁止 Markdown 代码块。
 - 必须原样回显 request_id。`
 
 interface SessionRecord {
@@ -111,7 +114,11 @@ export class YseraAgent {
         signal: this.signal,
       })
       this.ctx.logger.info('memory-cluster: 已委托 Ysera 判读 request=%s child=%s', requestId, childId)
-      return await this.pollJudgment(childId, requestId, parent.id)
+      const result = await this.pollJson(childId, requestId)
+      if (!result) return null
+      const operations = (Array.isArray(result.operations) ? result.operations : []) as Array<{ id: string; action: OperationKind; reason: string }>
+      if (result.is_feedback === false || operations.length === 0) return null
+      return await this.applyJudgment(operations)
     } catch (error) {
       this.ctx.logger.warn('memory-cluster: 委托 Ysera 失败: %o', error)
       return null
@@ -120,8 +127,8 @@ export class YseraAgent {
     }
   }
 
-  /** 轮询子代理会话直到出现本 request_id 的判读（每 1s，最多 JUDGE_TIMEOUT_MS）。 */
-  private async pollJudgment(childId: string, requestId: string, sessionId: string): Promise<string | null> {
+  /** 轮询子代理会话直到出现本 request_id 的响应（每 1s，最多 JUDGE_TIMEOUT_MS），返回解析后的 JSON 对象。 */
+  private async pollJson(childId: string, requestId: string): Promise<Record<string, unknown> | null> {
     const deadline = Date.now() + JUDGE_TIMEOUT_MS
     let lastError = ''
     while (Date.now() < deadline) {
@@ -136,22 +143,84 @@ export class YseraAgent {
             if (text.trim() !== '') break
           }
         }
-        const judgment = parseJudgeJson(text)
-        if (!judgment) continue
-        if (judgment.requestId !== requestId) continue
-        if (!judgment.isFeedback || judgment.operations.length === 0) return null
-        return await this.applyJudgment(sessionId, judgment.operations)
+        const parsed = parseJudgeJson(text)
+        if (!parsed || parsed.requestId !== requestId) continue
+        return { is_feedback: parsed.isFeedback, operations: parsed.operations }
       } catch (error) {
         lastError = String(error)
         // 会话可能仍在冷恢复中，继续轮询
       }
     }
-    this.ctx.logger.warn('memory-cluster: Ysera 判读超时 request=%s（%s）', requestId, lastError || '无响应')
+    this.ctx.logger.warn('memory-cluster: Ysera 响应超时 request=%s（%s）', requestId, lastError || '无响应')
     return null
   }
 
+  /**
+   * 证据提炼（L2 证据 Worker 调用）：把一段对话片段交给 Ysera 提炼候选记忆。
+   * @returns 提炼出的候选列表（已校验基础字段）；失败/无候选返回空数组。
+   */
+  async extractEvidence(parent: Agent, contextText: string): Promise<Array<Record<string, string>>> {
+    if (!this.config.guardianEnabled || !this.store.configured || !contextText?.trim()) return []
+    if (this.inFlight.has(parent.id)) return []
+    this.inFlight.add(parent.id)
+    try {
+      const childId = await this.ensureChild(parent)
+      const requestId = randomUUID().slice(0, 8)
+      const prompt: ContentBlock[] = [{
+        type: 'text',
+        text: this.buildExtractPrompt(requestId, contextText.slice(0, 4000)),
+      }]
+      await this.ctx.subagents.followup(parent, childId as SessionId, prompt, {
+        source: { kind: 'plugin', plugin: 'memory-cluster' },
+        signal: this.signal,
+      })
+      const result = await this.pollJson(childId, requestId)
+      if (!result) return []
+      const raw = Array.isArray(result.candidates) ? result.candidates : []
+      return raw
+        .filter((c): c is Record<string, unknown> => typeof c === 'object' && c !== null)
+        .filter((c) => typeof c.title === 'string' && typeof c.rule === 'string' && typeof c.type === 'string')
+        .map((c) => ({
+          type: String(c.type),
+          title: String(c.title),
+          rule: String(c.rule ?? ''),
+          trigger: String(c.trigger ?? ''),
+          action: String(c.action ?? ''),
+          boundary: String(c.boundary ?? ''),
+          evidence: String(c.evidence ?? ''),
+        }))
+    } catch (error) {
+      this.ctx.logger.warn('memory-cluster: 证据提炼失败: %o', error)
+      return []
+    } finally {
+      this.inFlight.delete(parent.id)
+    }
+  }
+
+  /** 该 agent 是否是本插件创建的 Ysera 子代理（证据 Worker 需跳过子代理自身）。 */
+  isChild(agentId: string): boolean {
+    for (const childId of this.sessions.values()) {
+      if (childId === agentId) return true
+    }
+    return false
+  }
+
+  private buildExtractPrompt(requestId: string, contextText: string): string {
+    return [
+      '[记忆证据提炼请求]',
+      `request_id: ${requestId}`,
+      '',
+      '对话片段：',
+      contextText,
+      '',
+      '请从以上对话中提炼值得写入长期记忆的候选（用户纠正/明确偏好、失败命令或工具结果、可复现环境事实、可复用经验规则；忽略一次性任务状态）。',
+      '只输出一个 JSON 对象，不要任何其他文字：',
+      `{"request_id":"${requestId}","candidates":[{"type":"fact|rule|case|procedure|decision","title":"一句话标题","rule":"以后应该做什么","trigger":"何时适用","action":"具体步骤","boundary":"边界/反例","evidence":"来源"}]}`,
+    ].join('\n')
+  }
+
   /** 确定性应用判读操作清单，返回报告。 */
-  private async applyJudgment(sessionId: string, operations: Array<{ id: string; action: OperationKind; reason: string }>): Promise<string | null> {
+  private async applyJudgment(operations: Array<{ id: string; action: OperationKind; reason: string }>): Promise<string | null> {
     const reports: string[] = []
     for (const op of operations) {
       try {
