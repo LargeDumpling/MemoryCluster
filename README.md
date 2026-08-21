@@ -14,7 +14,7 @@
 - **两类记忆**：
   - **规定（standing）**：`AgentMemories/_standing/`，**仅用户直接写入**的禁令/偏好，无条件注入每会话上下文（首轮 + 内容变化 + 每 10 轮兜底），不参与评分；Agent 不可创建/修改。
   - **规律**：动态分数池。候选初始分由来源决定（用户明确指令 5 分 / Agent 发现 3 分），实践成功 +1、失败 -1；**分数到 10 固化**进入审阅清单（`/memory-review`），**降到 0 删除**；已审阅（active）初始 20 分，同样实践 ±1，**归零锁定**待复核（删除或重置）。
-- **自动评分与审阅（记忆守护者）**：每会话一个常驻子代理（LLM 判读用户反馈/审阅意图），工作 Agent 通过 `memory_guardian` 工具原话转交，插件确定性应用；工作 Agent 不参与记忆管理；所有操作写 `_system/events.jsonl` 审计日志。
+- **记忆守护者（Ysera）与记录员（Merithra）**：每会话各自一个常驻子代理、上下文完全隔离——Ysera 判读用户反馈/审阅意图（`memory_guardian` 工具原话转交），Merithra 每 N 轮从对话窗口提炼候选记忆（含失败工具结果；并顺带输出使用观察 helpful/unhelpful）；插件确定性应用，所有操作写 `_system/events.jsonl` 审计日志。
 - **召回（v0.2）**：候选与 active 都参与召回（候选带 `【未审阅·N分】` 标注），排序按相关性与分数加权；standing 不参与检索（已被无条件注入）。
 
 ## 命令与工具
@@ -24,6 +24,7 @@
 | `memory_search` | 检索规律记忆（含候选，分数加权排序） |
 | `memory_add` | 写入候选（source=user/agent 决定初始分；拒绝 standing） |
 | `memory_guardian` | 把用户对记忆的反馈/审阅决定转交记忆守护者判读并应用 |
+| `memory_list` | 枚举规律记忆（按状态/分数过滤，只读） |
 | `/memory-recall` | 任务前预检索并注入 `<memory-context>` |
 | `/memory-standing` | 查看 standing 规定层与预算占用 |
 | `/memory-review` | 查看审阅清单（frozen 候选 / locked 记忆）与操作指引 |
