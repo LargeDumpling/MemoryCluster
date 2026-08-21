@@ -130,10 +130,17 @@ export function registerCommands(ctx: Context, store: NoteStore, config: Config)
         .filter((n) => n.status === 'candidate' && !n.frozen && n.score >= 7)
         .sort((a, b) => b.score - a.score)
 
-      if (frozen.length === 0 && locked.length === 0 && nearFreeze.length === 0) {
+      const staleClusters = notes.filter((n) => n.type === 'cluster' && (n.staleCluster || n.clusterLost))
+
+      if (frozen.length === 0 && locked.length === 0 && nearFreeze.length === 0 && staleClusters.length === 0) {
         return { kind: 'success', text: '记忆库内省：没有需要关注的项目。' }
       }
       const lines = ['记忆库内省：', '']
+      if (staleClusters.length > 0) {
+        lines.push(`【过时聚类·建议重审】${staleClusters.length} 条（hash 不匹配或部分子记忆失效）`)
+        for (const n of staleClusters) lines.push(`- ${n.id}「${n.title}」${n.staleCluster ? '（可能过时）' : ''}${n.clusterLost ? '（部分子记忆失效）' : ''}`)
+        lines.push('')
+      }
       if (frozen.length > 0) {
         lines.push(`【待审阅·已固化】${frozen.length} 条（分数 10，等转 active 或拒绝）`)
         for (const n of frozen) lines.push(`- ${n.id}「${n.title}」`)

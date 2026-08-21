@@ -62,6 +62,14 @@ export interface MemoryNote {
   frozen: boolean
   /** 最近一次分数调整时间（ISO），无调整则为空。 */
   lastAdjusted: string
+  /** 聚类专属：子记忆稳定 ID 列表（type=cluster 时有效）。 */
+  children: string[]
+  /** 聚类专属：创建时各子记忆正文的 hash（陈旧校验用）。 */
+  childrenHash: string[]
+  /** 聚类派生标记（运行时计算，不落盘）：hash 不匹配 → 可能过时。 */
+  staleCluster?: boolean
+  /** 聚类派生标记（运行时计算，不落盘）：部分子记忆已失效。 */
+  clusterLost?: boolean
   domain: string[]
   /** 关键词路径，范围由大至小，≤3 段。 */
   path: string[]
@@ -136,6 +144,8 @@ export function parseNote(source: string, file: string): MemoryNote {
     source: fm.source === 'user' ? 'user' : 'agent',
     frozen: fm.frozen === 'true',
     lastAdjusted: fm.lastAdjusted ?? '',
+    children: fm.children ? parseInlineArray(fm.children) : [],
+    childrenHash: fm.children_hash ? parseInlineArray(fm.children_hash) : [],
     domain: fm.domain ? parseInlineArray(fm.domain) : [],
     path: fm.path ? parseInlineArray(fm.path) : [],
     created: fm.created ?? '',
@@ -157,6 +167,8 @@ export function renderNote(note: {
   path: string[]
   created: string
   lastAdjusted: string
+  children?: string[]
+  childrenHash?: string[]
   rule: string
   trigger: string
   action: string
@@ -177,6 +189,8 @@ path: ${yaml(note.path)}
 created: ${note.created}
 updated: ${note.created}
 lastAdjusted: ${note.lastAdjusted}
+children: ${yaml(note.children ?? [])}
+children_hash: ${yaml(note.childrenHash ?? [])}
 ---
 
 # ${note.title}

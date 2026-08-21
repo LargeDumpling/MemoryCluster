@@ -33,6 +33,45 @@ const FIELD_WEIGHTS: Array<[keyof MemoryNote, number]> = [
 /** 动态分数在最终排序中的加成系数（相关性得分 + score * 系数）。 */
 const SCORE_BOOST = 1
 
+/** 正文内容 hash（聚类陈旧校验用；djb2，非加密）。 */
+export function hashBody(body: string): string {
+  let h = 5381
+  for (let i = 0; i < body.length; i++) {
+    h = ((h * 33) ^ body.charCodeAt(i)) >>> 0
+  }
+  return h.toString(16)
+}
+
+/** 聚类分数 = 存活子节点分数的均方根（RMS）；无存活子节点返回 0。 */
+export function rmsScore(scores: number[]): number {
+  if (scores.length === 0) return 0
+  const sum = scores.reduce((acc, s) => acc + s * s, 0)
+  return Math.round(Math.sqrt(sum / scores.length) * 10) / 10
+}
+
+/** 派生聚类分数与标记：按子节点实时计算（不落库、不单独调整）。 */
+function deriveCluster(note: MemoryNote, all: MemoryNote[]): MemoryNote {
+  if (note.type !== 'cluster') return note
+  const children = note.children
+    .map((id) => all.find((n) => n.id === id))
+    .filter((n): n is MemoryNote => n !== undefined)
+  const surviving = children.filter((n) => n.status === 'candidate' || n.status === 'active' || n.status === 'locked')
+  const lost = children.filter((n) => !surviving.includes(n))
+  const stale = note.childrenHash.length !== surviving.length
+    || note.children.some((id, i) => {
+      const child = all.find((n) => n.id === id)
+      if (!child) return true
+      const stored = note.childrenHash[i]
+      return stored !== undefined && stored !== hashBody(child.body)
+    })
+  return {
+    ...note,
+    score: rmsScore(surviving.map((n) => n.score)),
+    staleCluster: stale,
+    clusterLost: lost.length > 0,
+  }
+}
+
 /** 把查询文本拆成匹配单元：ASCII 词 + CJK 双字窗口。 */
 function tokenize(query: string): string[] {
   const ascii: string[] = query.toLowerCase().match(/[a-z0-9_]+/g) ?? []
@@ -66,6 +105,8 @@ export interface CreateInput {
   title: string
   type: string
   source: 'user' | 'agent'
+  /** 聚类专属：子记忆 ID 列表（type=cluster 时必填，其余类型忽略）。 */
+  children?: string[]
   domain: string[]
   path: string[]
   rule: string
@@ -149,7 +190,7 @@ export class NoteStore {
       }
     }
     await walk(this.memoryDir)
-    return notes
+    return notes.map((note) => deriveCluster(note, notes))
   }
 
   /** 单独读取规定层（standing）：只扫 `_standing/` 顶层 .md，位置即语义。 */
@@ -212,6 +253,21 @@ export class NoteStore {
   async create(input: CreateInput): Promise<MemoryNote> {
     const today = new Date().toISOString().slice(0, 10)
     const id = `mem-${today.replace(/-/g, '')}-${randomUUID().slice(0, 8)}`
+    // cluster 专属：校验子节点存在且非 standing/cluster，自动计算 children_hash
+    let children: string[] = []
+    let childrenHash: string[] = []
+    if (input.type === 'cluster') {
+      const ids = input.children ?? []
+      if (ids.length < 2) throw new Error('聚类需要至少 2 个子记忆（children）。')
+      const all = await this.list()
+      for (const childId of ids) {
+        const child = all.find((n) => n.id === childId)
+        if (!child) throw new Error(`子记忆不存在：${childId}`)
+        if (child.type === 'standing' || child.type === 'cluster') throw new Error(`子记忆不能是 standing 或 cluster：${childId}`)
+        childrenHash.push(hashBody(child.body))
+      }
+      children = ids
+    }
     const score = INITIAL_SCORE[input.source]
     const markdown = renderNote({
       id,
@@ -225,6 +281,8 @@ export class NoteStore {
       path: input.path.slice(0, 3),
       created: today,
       lastAdjusted: '',
+      children,
+      childrenHash,
       rule: input.rule,
       trigger: input.trigger,
       action: input.action,
@@ -256,6 +314,7 @@ export class NoteStore {
     const note = await this.getById(id)
     if (!note) throw new Error(`记忆不存在：${id}`)
     if (note.type === 'standing') throw new Error(`standing 规定（${id}）无分数，不可调整`)
+    if (note.type === 'cluster') throw new Error(`聚类（${id}）分数由子节点 RMS 派生，请调整其子节点而非聚类本身`)
     if (note.status !== 'candidate' && note.status !== 'active') {
       throw new Error(`记忆 ${id} 状态为 ${note.status}，不可调整分数`)
     }

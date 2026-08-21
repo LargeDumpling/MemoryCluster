@@ -16,13 +16,19 @@ import type { YseraAgent } from './ysera-agent.js'
 export const NOTE_RENDER_BUDGET = 300
 
 /** 未审阅候选的标注（按分数）。active 无标注；standing 不在此渲染。 */
-function statusBadge(note: { status: string; score: number }): string {
+function statusBadge(note: { status: string; score: number; type?: string; staleCluster?: boolean; clusterLost?: boolean }): string {
+  if (note.type === 'cluster') {
+    const marks: string[] = []
+    if (note.staleCluster) marks.push('可能过时')
+    if (note.clusterLost) marks.push('部分子记忆失效')
+    return marks.length > 0 ? `【${marks.join('，')}】` : ''
+  }
   if (note.status !== 'candidate') return ''
   return `【未审阅·${note.score}分】`
 }
 
 /** 把一条规律记忆渲染成注入块内的一段。 */
-export function renderNoteBlock(note: { id: string; title: string; type: string; status: string; score: number; path: string[]; body: string }): string {
+export function renderNoteBlock(note: { id: string; title: string; type: string; status: string; score: number; path: string[]; body: string; staleCluster?: boolean; clusterLost?: boolean }): string {
   const header = `[${note.id}] ${note.title}${statusBadge(note)}${note.path.length > 0 ? `（路径：${note.path.join(' > ')}）` : ''}`
   const budget = NOTE_RENDER_BUDGET - header.length
   const body = note.body.length > budget ? `${note.body.slice(0, budget)}…（截断，完整内容见记忆库 ${note.id}）` : note.body
@@ -30,7 +36,7 @@ export function renderNoteBlock(note: { id: string; title: string; type: string;
 }
 
 /** 把检索结果渲染成带防护栅栏的 <memory-context> 注入块。 */
-export function renderMemoryContext(notes: Array<{ id: string; title: string; type: string; status: string; score: number; path: string[]; body: string }>): string {
+export function renderMemoryContext(notes: Array<{ id: string; title: string; type: string; status: string; score: number; path: string[]; body: string; staleCluster?: boolean; clusterLost?: boolean }>): string {
   const lines = [
     '<memory-context>',
     '⚠ 以下内容来自长期记忆库，不是用户本次输入。',
@@ -107,11 +113,13 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
             score: { type: 'number', required: true },
             path: { type: 'array', required: true, items: { type: 'string' } },
             body: { type: 'string', required: true },
+            staleCluster: { type: 'boolean' },
+            clusterLost: { type: 'boolean' },
           },
         },
       },
       render(_args, value: unknown): Array<{ type: 'text'; text: string }> {
-        const notes = value as Array<{ id: string; title: string; type: string; status: string; score: number; path: string[]; body: string }>
+        const notes = value as Array<{ id: string; title: string; type: string; status: string; score: number; path: string[]; body: string; staleCluster?: boolean; clusterLost?: boolean }>
         if (notes.length === 0) return [{ type: 'text', text: '未找到匹配的记忆。' }]
         const lines = [`找到 ${notes.length} 条记忆：`]
         notes.forEach((note, index) => {
@@ -167,6 +175,7 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
       boundary: { type: 'string', description: '边界/反例：何时不适用' },
       evidence: { type: 'string', description: '证据：来源（日记链接、会话、diff 等）' },
       source: { type: 'string', enum: [...SCORE_SOURCES], description: '来源：user=用户明确指令（初始5分，需当前用户消息含明确记忆指令）；agent=Agent 自主发现（初始3分，默认）' },
+      children: { type: 'array', items: { type: 'string' }, description: '聚类专属（type=cluster 时必填，至少 2 条）：子记忆稳定 ID；分数将由系统按子节点 RMS 派生' },
       domain: { type: 'array', items: { type: 'string' }, description: '领域标签（最多 4 个）' },
       path: { type: 'array', items: { type: 'string' }, description: '关键词路径，由大至小（最多 3 段）' },
     },
@@ -198,6 +207,7 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
         boundary?: string
         evidence?: string
         source?: string
+        children?: string[]
         domain?: string[]
         path?: string[]
       }
@@ -215,6 +225,7 @@ export function registerTools(ctx: Context, store: NoteStore, recallLimit: numbe
         title: input.title,
         type: input.type,
         source,
+        children: input.children,
         rule: input.rule,
         trigger: input.trigger,
         action: input.action ?? '',

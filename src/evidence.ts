@@ -11,12 +11,16 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { extractSessionEventText } from '@deepseek-ai/dsh-session-query'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { NoteStore } from './store.js'
 import type { Config } from './config.js'
 import type { MerithraAgent } from './merithra-agent.js'
 
 /** 每次提炼的最大消息条数上限（实测 p90 ≈255 条事件，取 200 留余量；工具结果仅失败项计入）。 */
 const WINDOW_MAX_MESSAGES = 200
+/** 证据状态（回合计数 + 增量窗口起点）持久化文件（机器区，重启不归零）。 */
+const STATE_FILE = '_system/evidence-state.json'
 
 /** 我们自己的注入块标记：窗口绝不收插件注入的内容（防自产自销/重复提炼）。 */
 const PLUGIN_MARKERS = ['<memory-context>', '<standing-instructions>', '<guardian-report>']
@@ -80,11 +84,51 @@ export function extractMessagesSince(events: Array<{ seq?: number; type: string 
   return { text: parts.join('\n---\n'), userCount, lastSeq }
 }
 
+interface EvidenceState {
+  counters: Record<string, number>
+  lastSeqs: Record<string, number>
+}
+
 export function registerEvidence(ctx: Context, store: NoteStore, config: Config, merithraAgent: MerithraAgent): void {
   /** agentId -> 距上次检查的回合计数。 */
   const counters = new Map<string, number>()
   /** agentId -> 上次检查时的最后事件 seq（增量窗口起点）。 */
   const lastSeqs = new Map<string, number>()
+
+  // 启动加载持久化状态（重启不归零）
+  void (async () => {
+    if (!store.configured) return
+    try {
+      const raw = await readFile(join(store.memoryDir, STATE_FILE), 'utf8')
+      const state = JSON.parse(raw) as EvidenceState
+      for (const [k, v] of Object.entries(state.counters ?? {})) counters.set(k, v)
+      for (const [k, v] of Object.entries(state.lastSeqs ?? {})) lastSeqs.set(k, v)
+    } catch {
+      // 无状态文件 = 首次运行
+    }
+  })()
+
+  /** 防抖持久化状态。 */
+  let saveTimer: NodeJS.Timeout | null = null
+  const persistState = (): void => {
+    if (!store.configured) return
+    if (saveTimer) return
+    saveTimer = setTimeout(() => {
+      saveTimer = null
+      const state: EvidenceState = { counters: {}, lastSeqs: {} }
+      for (const [k, v] of counters) state.counters[k] = v
+      for (const [k, v] of lastSeqs) state.lastSeqs[k] = v
+      void (async () => {
+        try {
+          const file = join(store.memoryDir, STATE_FILE)
+          await mkdir(join(store.memoryDir, '_system'), { recursive: true })
+          await writeFile(file, JSON.stringify(state, null, 2), 'utf8')
+        } catch {
+          // 状态持久化失败不影响主流程
+        }
+      })()
+    }, 200)
+  }
 
   ctx.on('agent/turn-stopping', async (payload: { agent: { id: string } }) => {
     if (!config.evidenceEnabled || !store.configured) return
@@ -94,6 +138,7 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
 
     const count = (counters.get(agentId) ?? 0) + 1
     counters.set(agentId, count)
+    persistState()
     if (count < config.evidenceEveryTurns) return
     counters.set(agentId, 0)
 
@@ -103,6 +148,7 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
       // 窗口 = 自上次检查以来的全部消息（首次退化为最近 WINDOW_MAX_MESSAGES 条）
       const recent = extractMessagesSince(events, lastSeqs.get(agentId), WINDOW_MAX_MESSAGES)
       lastSeqs.set(agentId, recent.lastSeq)
+      persistState()
       if (recent.userCount === 0) return // 窗口内没有用户消息，无可提炼内容
 
       const { candidates, usageObservations } = await merithraAgent.extractEvidence(payload.agent as unknown as Agent, recent.text)
