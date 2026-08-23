@@ -15,7 +15,8 @@ import { PersistentAgent, createAgentSessionStore } from './persistent-agent.js'
 const MERITHRA_PERSONA = `你是 Merithra，本会话的记忆记录员子代理。你的唯一职责：从提供的对话片段中提炼值得写入长期记忆的候选证据。
 规则：
 - 只提炼有明确价值的候选：用户纠正或明确偏好、失败的命令或工具结果、可复现的环境事实、可复用的经验规则。
-- 忽略：一次性任务状态、临时 TODO、普通寒暄、已在对话中即时解决且不再复用的小事。
+- 重要性门槛：仅当候选值得长期记忆时才输出——可复现环境事实 / 可复用经验规则 / 用户明确纠正 / 跨会话稳定偏好。
+- 忽略：一次性任务状态、临时 TODO、普通寒暄、临时代码细节、与记忆目录中已有记忆高度重复的表述（重复内容不输出，避免重复入库）。
 - 每条候选必须能从片段中找到具体依据（evidence 字段写明出处）。
 - 判读要快、要简短，不需要深度思考或长篇推理。
 - 你没有任何工具可调用，只能输出文本。
@@ -91,7 +92,7 @@ export class MerithraAgent extends PersistentAgent {
       '对话片段：',
       contextText.slice(-20000),
       '',
-      '请从以上对话中：1) 提炼值得写入长期记忆的候选（用户纠正/明确偏好、失败命令或工具结果、可复现环境事实、可复用经验规则；忽略一次性任务状态）；2) 输出对已存在记忆的使用观察（引用 + 明确评价）。',
+      '请从以上对话中：1) 提炼值得写入长期记忆的候选（用户纠正/明确偏好、失败命令或工具结果、可复现环境事实、可复用经验规则；只输出值得长期记忆的——一次性事务、临时代码细节、与记忆目录已有记忆重复的表述不输出）；2) 输出对已存在记忆的使用观察（引用 + 明确评价）。',
       '只输出一个 JSON 对象，不要任何其他文字：',
       `{"request_id":"${requestId}","candidates":[{"type":"fact|rule|case|procedure|decision","title":"一句话标题","rule":"以后应该做什么","trigger":"何时适用","action":"具体步骤","boundary":"边界/反例","evidence":"来源"}],"usage_observations":[{"id":"mem-...","verdict":"helpful|unhelpful|neutral","reason":"一句话依据"}]}`,
     ].join('\n')

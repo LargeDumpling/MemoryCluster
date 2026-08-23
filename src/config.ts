@@ -32,6 +32,12 @@ export interface Config {
   evidenceEnabled: boolean
   /** 证据提炼的回合间隔（每多少轮检查一次）。 */
   evidenceEveryTurns: number
+  /** P1/P4：入库前去重/整合（与现有记忆标题相似则不新建，记 reiterate 强化信号）。 */
+  evidenceDedup: boolean
+  /** P2：用户纠正即时提取（含纠正特征的消息不等周期立即触发一次提炼）。 */
+  evidenceCorrectionTrigger: boolean
+  /** P2：纠正触发的最小回合间隔（防刷屏）。 */
+  correctionCooldownTurns: number
 }
 
 export const Config = z.object({
@@ -47,6 +53,9 @@ export const Config = z.object({
   guardianEnabled: z.boolean().default(true).description('记忆守护者：预筛反馈并委托常驻子代理判读，自动加减分与审阅决定处理（默认开启）'),
   evidenceEnabled: z.boolean().default(true).description('证据 Worker：每 N 轮把对话片段交 Merithra 提炼候选记忆（默认开启）'),
   evidenceEveryTurns: z.number().default(10).description('证据提炼回合间隔（每多少轮检查一次）'),
+  evidenceDedup: z.boolean().default(true).description('入库前去重/整合：标题相似则不新建，记 reiterate 强化信号'),
+  evidenceCorrectionTrigger: z.boolean().default(true).description('用户纠正即时提取：不等周期立即触发一次提炼'),
+  correctionCooldownTurns: z.number().default(3).description('纠正触发的最小回合间隔（防刷屏）'),
 })
 
 export const DEFAULT_CONFIG: Config = {
@@ -62,4 +71,7 @@ export const DEFAULT_CONFIG: Config = {
   guardianEnabled: true,
   evidenceEnabled: true,
   evidenceEveryTurns: 10,
+  evidenceDedup: true,
+  evidenceCorrectionTrigger: true,
+  correctionCooldownTurns: 3,
 }

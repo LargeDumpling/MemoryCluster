@@ -423,7 +423,7 @@ export class NoteStore {
   }
 
   /** 记录检索使用事件（P4：offered=注入 / opened=模型引用 / helpful·unhelpful=有用性判定）。 */
-  async logUsage(usage: 'offered' | 'opened' | 'helpful' | 'unhelpful', id: string, sessionId: string): Promise<void> {
+  async logUsage(usage: 'offered' | 'opened' | 'helpful' | 'unhelpful' | 'reiterate', id: string, sessionId: string): Promise<void> {
     await this.logEvent({ type: 'usage', usage, id, session: sessionId })
   }
 

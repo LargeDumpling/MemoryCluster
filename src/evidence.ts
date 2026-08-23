@@ -34,6 +34,31 @@ function textOnly(content: unknown): string {
     .join('')
 }
 
+/** P2：用户纠正特征（命中即触发即时提取）。 */
+const CORRECTION_RE = /(?:不对|错了|别这样|纠正|应该改|不是这样|不该|不应该|不要这样|别那么做|说错了|理解错了|搞错了|改一下|修正)/
+
+/** 标题分词（ASCII 词 + CJK 双字窗口）。 */
+function titleTokens(title: string): Set<string> {
+  const ascii = title.toLowerCase().match(/[a-z0-9_]{2,}/g) ?? []
+  const cjk = title.replace(/[^\u4e00-\u9fff]/g, '')
+  const bigrams: string[] = []
+  for (let i = 0; i + 1 < cjk.length; i++) bigrams.push(cjk.slice(i, i + 2))
+  return new Set([...ascii, ...bigrams])
+}
+
+/** 标题相似度：重叠词元 / 较小标题词元数（P1 去重阈值 0.5）。 */
+export function titleSimilarity(a: string, b: string): number {
+  const ta = titleTokens(a)
+  const tb = titleTokens(b)
+  if (ta.size === 0 || tb.size === 0) return 0
+  let overlap = 0
+  for (const t of ta) if (tb.has(t)) overlap++
+  return overlap / Math.min(ta.size, tb.size)
+}
+
+/** P1 去重相似度阈值。 */
+export const DEDUP_THRESHOLD = 0.5
+
 /** 工具结果失败特征（error 字段缺失时按文本兜底判断）。 */
 const TOOL_FAILURE_RE = /error|fail|denied|permission|not found|exception|EACCES|EPERM|ENOENT|exit code [1-9]|command not found|cannot|unable|不存在|失败|拒绝|超时|无法/i
 
@@ -94,6 +119,10 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
   const counters = new Map<string, number>()
   /** agentId -> 上次检查时的最后事件 seq（增量窗口起点）。 */
   const lastSeqs = new Map<string, number>()
+  /** agentId -> 最近一次纠正触发的回合（冷却用）。 */
+  const lastCorrectionTurns = new Map<string, number>()
+  /** agentId -> 最新用户消息文本（P2 纠正检测；session/event 订阅维护，零扫描）。 */
+  const lastUserTexts = new Map<string, string>()
 
   // 启动加载持久化状态（重启不归零）
   void (async () => {
@@ -130,7 +159,21 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
     }, 200)
   }
 
-  ctx.on('agent/turn-stopping', async (payload: { agent: { id: string } }) => {
+  // P2：实时记录最新用户消息文本（供纠正检测，零扫描）
+  ctx.on('session/event', (session: { id?: unknown }, event: { type?: string }) => {
+    if (event.type !== 'user/message') return
+    const sessionId = String(session?.id ?? '')
+    if (!sessionId) return
+    try {
+      const d = (event as { data?: { content?: unknown } }).data ?? {}
+      const text = textOnly(d.content)
+      if (text.trim()) lastUserTexts.set(sessionId, text)
+    } catch {
+      // 忽略解析失败
+    }
+  })
+
+  ctx.on('agent/turn-stopping', async (payload: { agent: { id: string }; turn: number }) => {
     if (!config.evidenceEnabled || !store.configured) return
     const agentId = payload.agent?.id
     if (!agentId) return
@@ -138,9 +181,19 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
 
     const count = (counters.get(agentId) ?? 0) + 1
     counters.set(agentId, count)
+    let trigger = count >= config.evidenceEveryTurns
+    if (trigger) counters.set(agentId, 0)
+    // P2：纠正即时触发（含纠正特征 + 冷却已过 → 立即提炼，不等周期）
+    if (!trigger && config.evidenceCorrectionTrigger) {
+      const userText = lastUserTexts.get(agentId) ?? ''
+      const lastCorrection = lastCorrectionTurns.get(agentId) ?? -999
+      if (CORRECTION_RE.test(userText) && payload.turn - lastCorrection >= config.correctionCooldownTurns) {
+        trigger = true
+        lastCorrectionTurns.set(agentId, payload.turn)
+      }
+    }
     persistState()
-    if (count < config.evidenceEveryTurns) return
-    counters.set(agentId, 0)
+    if (!trigger) return
 
     try {
       const snapshot = await ctx.sessionQuery.readSession(agentId as never)
@@ -166,7 +219,28 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
         void store.logUsage(obs.verdict, obs.id, agentId)
       }
       let created = 0
+      let reiterated = 0
+      const existingNotes = await store.list()
       for (const candidate of candidates) {
+        // P1/P4：入库前去重/整合——标题相似则不新建，记 reiterate 强化信号
+        if (config.evidenceDedup) {
+          const match = existingNotes.find((n) =>
+            n.type !== 'standing' && (n.status === 'candidate' || n.status === 'active')
+            && titleSimilarity(candidate.title, n.title) >= DEDUP_THRESHOLD)
+          if (match) {
+            void store.logUsage('reiterate', match.id, agentId)
+            reiterated += 1
+            continue
+          }
+          const deadMatch = existingNotes.find((n) =>
+            n.type !== 'standing' && (n.status === 'rejected' || n.status === 'superseded' || n.status === 'archived')
+            && titleSimilarity(candidate.title, n.title) >= DEDUP_THRESHOLD)
+          if (deadMatch) {
+            // 用户明确拒过/已淘汰的内容不自动复活
+            ctx.logger.info('memory-cluster: 候选与已淘汰记忆相似，跳过重建 %s', candidate.title)
+            continue
+          }
+        }
         try {
           await store.create({
             title: candidate.title,
@@ -185,8 +259,8 @@ export function registerEvidence(ctx: Context, store: NoteStore, config: Config,
           ctx.logger.warn('memory-cluster: 证据候选落库失败: %o', error)
         }
       }
-      if (created > 0) {
-        ctx.logger.info('memory-cluster: 证据 Worker 提炼 %d 条候选 session=%s', created, agentId)
+      if (created > 0 || reiterated > 0) {
+        ctx.logger.info('memory-cluster: 证据 Worker 提炼 %d 条候选（去重强化 %d 条）session=%s', created, reiterated, agentId)
       }
     } catch (error) {
       ctx.logger.warn('memory-cluster: 证据检查点失败: %o', error)
